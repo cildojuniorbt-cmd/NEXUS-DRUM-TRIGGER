@@ -90,6 +90,8 @@ struct EngineParams {
     // e o(s) microfone(s) ficam só para o som acústico. O trigger nunca vai para o som.
     std::atomic<bool> eadKickTrigger{false};
     std::atomic<int> eadTrigInput{1};        // entrada do trigger (0 = entrada 1; padrão: entrada 2)
+    std::atomic<int> eadMicInput{0};         // entrada do microfone (padrão: entrada 1)
+    std::atomic<int> eadMic2Input{-1};       // 2º microfone para estéreo real (-1 = nenhum: mono + estéreo virtual)
     std::atomic<bool> eadMicDetect{false};   // também reconhecer as outras peças pelo microfone (o bumbo vem só do trigger)
     std::atomic<int> micType{0};             // 0 = condensador, 1 = dinâmico (ganha pré-amplificador +12 dB e brilho)
     std::atomic<float> micGainDb{0.0f};      // ganho extra do microfone (-12..+24 dB)
@@ -182,9 +184,11 @@ public:
         const int trigIn = kickTrig ? std::min(nIn - 1, std::max(0, params.eadTrigInput.load())) : -1;
         int micA = 0, micB = nIn >= 2 ? 1 : 0;
         if (kickTrig) {
-            micA = trigIn == 0 ? 1 : 0;
-            micB = micA;
-            for (int c = micA + 1; c < nIn; ++c) if (c != trigIn) { micB = c; break; }
+            // microfone escolhido pelo usuário (se for válido e diferente do trigger); senão, a primeira entrada livre
+            const int mSel = params.eadMicInput.load();
+            micA = (mSel >= 0 && mSel < nIn && mSel != trigIn) ? mSel : (trigIn == 0 ? 1 : 0);
+            const int m2 = params.eadMic2Input.load();
+            micB = (m2 >= 0 && m2 < nIn && m2 != trigIn && m2 != micA) ? m2 : micA;   // sem mic 2: mono (estéreo virtual)
         }
         if (kickTrig) kdet.configure(settingsOf(params.zone[0]));
         const bool monoMic = micB == micA;

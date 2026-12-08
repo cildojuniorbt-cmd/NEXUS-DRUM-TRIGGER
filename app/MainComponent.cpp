@@ -297,7 +297,13 @@ public:
         mix.add(theme::u8("Eletrônico"), 0, 1.5, 0.01, "", 1.0, 2, [&p] { return p.electronicLevel.load(); }, [&p](float v) { p.electronicLevel = v; }, changed);
         mix.add("Volume geral", 0, 1.2, 0.01, "", 0.9, 2, [&p] { return p.master.load(); }, [&p](float v) { p.master = v; }, changed);
 
-        for (auto* c : std::initializer_list<Component*>{&visual, &det, &sound, &tune, &lib, &input, &eq, &comp, &reverb, &mix, &testBtn, &calibBtn, &clearBtn, &afBtn, &learnBtn, &trigBtn, &trigIn, &micDetBtn, &micTypeBtn, &vStereoBtn, &bypassBtn}) addAndMakeVisible(c);
+        for (auto* c : std::initializer_list<Component*>{&visual, &det, &sound, &tune, &lib, &input, &eq, &comp, &reverb, &mix, &testBtn, &calibBtn, &clearBtn, &afBtn, &learnBtn, &trigBtn, &trigIn, &micDetBtn, &micTypeBtn, &vStereoBtn, &bypassBtn, &micIn, &mic2In}) addAndMakeVisible(c);
+        // entradas do microfone (o trigger tem o seu seletor acima)
+        for (int i = 0; i < nexus::kMaxInputs; ++i) micIn.addItem(theme::u8("Mic: entrada ") + String(i + 1), i + 1);
+        micIn.onChange = [this, changed] { if (micIn.getSelectedId() > 0) engine.params.eadMicInput = micIn.getSelectedId() - 1; updateTrigUi(); changed(); };
+        mic2In.addItem(theme::u8("Mic 2: nenhum (mono)"), 100);
+        for (int i = 0; i < nexus::kMaxInputs; ++i) mic2In.addItem(theme::u8("Mic 2: entrada ") + String(i + 1), i + 1);
+        mic2In.onChange = [this, changed] { const int id = mic2In.getSelectedId(); engine.params.eadMic2Input = id == 100 ? -1 : id - 1; updateTrigUi(); changed(); };
         // Bypass: só o som acústico do microfone, sem sons nem efeitos (comparar ou emergência no palco)
         bypassBtn.setButtonText("Bypass");
         bypassBtn.setClickingTogglesState(true);
@@ -370,8 +376,17 @@ public:
         micTypeBtn.setButtonText(engine.params.micType.load() == 1 ? theme::u8("Mic: Dinâmico (+12 dB)") : theme::u8("Mic: Condensador"));
         vStereoBtn.setToggleState(engine.params.virtualStereo.load(), dontSendNotification);
         bypassBtn.setToggleState(engine.params.bypass.load(), dontSendNotification);
+        micIn.setSelectedId(jlimit(0, nexus::kMaxInputs - 1, engine.params.eadMicInput.load()) + 1, dontSendNotification);
+        { const int m2 = engine.params.eadMic2Input.load(); mic2In.setSelectedId(m2 < 0 ? 100 : m2 + 1, dontSendNotification); }
+        micIn.setEnabled(on); mic2In.setEnabled(on);
         const bool active = on && inputs >= 2;
-        input.setCount(inputs, true, active ? jmin(ti, inputs - 1) : -1);
+        int mA = -1, mB = -1;
+        if (active) {
+            const int t = jmin(ti, inputs - 1), ms = engine.params.eadMicInput.load(), m2 = engine.params.eadMic2Input.load();
+            mA = (ms >= 0 && ms < inputs && ms != t) ? ms : (t == 0 ? 1 : 0);
+            mB = (m2 >= 0 && m2 < inputs && m2 != t && m2 != mA) ? m2 : -1;
+        }
+        input.setCount(inputs, true, active ? jmin(ti, inputs - 1) : -1, mA, mB);
     }
     void refresh() override {
         updateTrigUi();
@@ -399,6 +414,7 @@ public:
         auto right = r.removeFromRight(300); r.removeFromRight(10);
         input.setBounds(right.removeFromTop(150)); right.removeFromTop(10);
         { auto row = right.removeFromTop(30); trigBtn.setBounds(row.removeFromLeft(150).reduced(1, 0)); row.removeFromLeft(4); trigIn.setBounds(row); }
+        right.removeFromTop(4); { auto row = right.removeFromTop(30); micIn.setBounds(row.removeFromLeft(row.getWidth() / 2 - 2)); row.removeFromLeft(4); mic2In.setBounds(row); }
         right.removeFromTop(4); micDetBtn.setBounds(right.removeFromTop(30).reduced(1, 0));
         right.removeFromTop(4); { auto row = right.removeFromTop(30); micTypeBtn.setBounds(row.removeFromLeft(row.getWidth() / 2 + 20).reduced(1, 0)); row.removeFromLeft(4); vStereoBtn.setBounds(row.reduced(1, 0)); }
         right.removeFromTop(4); bypassBtn.setBounds(right.removeFromTop(30).removeFromLeft(right.getWidth() / 2 + 20).reduced(1, 0));
@@ -427,7 +443,7 @@ private:
     EqCurve curve;
     int selected = 0, learnTicks = 0, inputs = 2;
     TextButton zoneBtn[nexus::kNumZones], testBtn, calibBtn, clearBtn, afBtn, learnBtn, trigBtn, micDetBtn, micTypeBtn, vStereoBtn, bypassBtn;
-    ComboBox trigIn;
+    ComboBox trigIn, micIn, mic2In;
 };
 
 // ============================================================================

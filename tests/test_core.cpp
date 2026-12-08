@@ -299,11 +299,23 @@ int main() {
             CHECK(zoneHits(*e, 1) >= 1, "EAD+trigger+mic: caixa reconhecida pelo microfone");
         }
         { // 3 entradas: trigger na entrada 3, microfones estéreo nas entradas 1 e 2
-            auto e = mk(false, 2); e->params.electronicLevel = 0.0f; e->params.acousticLevel = 1.0f; e->params.stereoWidth = 1.0f;
+            auto e = mk(false, 2); e->params.electronicLevel = 0.0f; e->params.acousticLevel = 1.0f; e->params.stereoWidth = 1.0f; e->params.eadMic2Input = 1;
             auto c = silence(3); for (size_t i = 0; i < N; ++i) c[0][i] = 0.002f * std::sin(0.05f * static_cast<float>(i));
             addHit(c[2], 4800, 0.6f, 90.0f);
             Run r = run(*e, c);
-            CHECK(zoneHits(*e, 0) == 1 && r.peakL > 0.0015f && r.peakR < 0.0001f, "EAD+trigger com 3 entradas: trigger na 3, mics estéreo E/D nas 1 e 2");
+            CHECK(zoneHits(*e, 0) == 1 && r.peakL > 0.0015f && r.peakR < 0.0001f, "EAD+trigger com 3 entradas: trigger na 3, mic na 1 e mic 2 na 2 = estéreo real E/D");
+        }
+        { // entradas escolhidas: trigger na 3, microfone na 2, mic 2 na 1 (estéreo real)
+            auto e = mk(false, 2); e->params.eadMicInput = 1; e->params.eadMic2Input = 0;
+            e->params.electronicLevel = 0.0f; e->params.acousticLevel = 1.0f; e->params.stereoWidth = 1.0f; e->params.virtualStereo = false;
+            auto c = silence(3); for (size_t i = 0; i < N; ++i) c[1][i] = 0.002f * std::sin(0.05f * static_cast<float>(i));
+            addHit(c[2], 4800, 0.6f, 90.0f);
+            Run r = run(*e, c);
+            CHECK(zoneHits(*e, 0) == 1 && r.peakL > 0.0015f && r.peakR < 0.0001f, "EAD+trigger: entrada do microfone escolhida (mic na 2 = esquerda, mic 2 na 1 = direita)");
+            auto e2 = mk(false, 0); e2->params.eadMicInput = 1;
+            auto c2 = silence(2); addHit(c2[0], 4800, 0.6f, 90.0f);
+            run(*e2, c2);
+            CHECK(zoneHits(*e2, 0) == 1, "EAD+trigger: trigger na entrada 1 e microfone na 2 também funciona");
         }
         { // Aprender: batida no trigger seleciona o bumbo
             auto e = mk(false); e->params.learn = true;

@@ -423,15 +423,14 @@ public:
         setCount(2);
     }
     // trigIdx >= 0: no EAD, essa entrada é o trigger do bumbo (as outras são microfones)
-    void setCount(int n, bool hybridMode = false, int trigIdx = -1) {
+    void setCount(int n, bool hybridMode = false, int trigIdx = -1, int micIdx = -1, int mic2Idx = -1) {
         n = juce::jlimit(1, nexus::kMaxInputs, n);
-        if (n == count && hybridMode == hybrid && trigIdx == trig) return;
-        count = n; hybrid = hybridMode; trig = trigIdx;
-        int micNo = 0;
+        if (n == count && hybridMode == hybrid && trigIdx == trig && micIdx == micSel && mic2Idx == mic2Sel) return;
+        count = n; hybrid = hybridMode; trig = trigIdx; micSel = micIdx; mic2Sel = mic2Idx;
         for (int i = 0; i < nexus::kMaxInputs; ++i) {
             meter[i].setVisible(i < count); lbl[i].setVisible(i < count);
             juce::String t = juce::String(i + 1);
-            if (hybrid && trig >= 0) t = (i == trig) ? juce::String("Trig") : (i < count && micNo++ < 2 ? juce::String("Mic") : juce::String("-"));
+            if (hybrid && trig >= 0) t = (i == trig) ? juce::String("Trig") : (i == micSel ? juce::String("Mic") : (i == mic2Sel ? juce::String("Mic 2") : juce::String("-")));
             else if (hybrid) t = i == 0 ? theme::u8("E") : theme::u8("D");
             lbl[i].setText(t, juce::dontSendNotification);
         }
@@ -474,7 +473,7 @@ public:
     }
 private:
     nexus::Engine& engine;
-    int count = 0, trig = -1; bool hybrid = false;
+    int count = 0, trig = -1, micSel = -1, mic2Sel = -1; bool hybrid = false;
     SegMeter meter[nexus::kMaxInputs];
     juce::Label lbl[nexus::kMaxInputs];
     juce::Rectangle<int> ledBox[nexus::kMaxInputs];
