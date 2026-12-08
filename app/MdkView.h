@@ -1,0 +1,1419 @@
+#pragma once
+// Nexus MDK1 · tela completa: moldura com fita de LED, menu lateral, Modo HX, Módulo (bateria eletrônica),
+// Mixer, Setup, faixa de volumes e coluna direita (Master). Tudo em coordenadas do palco 1671 x 941.
+#include "Mdk.h"
+#include "Updater.h"
+#include "core/Engine.h"
+
+namespace mdk {
+
+// ============================================================================ ligação com o app
+struct Host {
+    nexus::Engine& engine;
+    juce::AudioDeviceManager& dm;
+    UpdateChecker& upd;
+    juce::File dataDir;
+    std::function<void(int)> stepKit;
+    std::function<void(juce::Component*)> kitMenu;
+    std::function<juce::String()> kitName;
+    std::function<void()> saveKit, importSounds, changed;
+    std::function<double()> latencyMs;
+};
+
+inline const char* kZoneNames[nexus::kNumZones] = {"BUMBO", "CAIXA", "CHIMBAL", "TOM 1", "TOM 2", "PRATO"};
+inline const char* kPadNames[nexus::kNumPads] = {"BUMBO", "CAIXA", "TOM 1", "TOM 2", "TOM 3", "SURDO 1", "SURDO 2", "CHIMBAL",
+                                                 "ATAQUE 1", "ATAQUE 2", "SPLASH 1", "STACK", "SPLASH 2", "ATAQUE 3", "CHINA", "CONDUÇÃO"};
+
+inline juce::String padName(int i) { return u8(kPadNames[juce::jlimit(0, nexus::kNumPads - 1, i)]); }
+inline juce::String zoneName(int i) { return u8(kZoneNames[juce::jlimit(0, nexus::kNumZones - 1, i)]); }
+
+inline bool isHx(nexus::Engine& e) { return e.params.mode.load() == static_cast<int>(nexus::Mode::Hybrid); }
+
+// sons parecidos (mesma categoria) para trocar com ‹ ›
+inline std::vector<int> soundsLike(const nexus::SoundBank& bank, int cur) {
+    std::vector<int> v;
+    const int n = bank.size();
+    if (n <= 0) return v;
+    const auto cat = bank.get(cur).category;
+    for (int i = 0; i < n; ++i) if (cat.empty() || bank.get(i).category == cat) v.push_back(i);
+    if (v.empty()) for (int i = 0; i < n; ++i) v.push_back(i);
+    return v;
+}
+inline int stepSound(const nexus::SoundBank& bank, int cur, int d) {
+    auto v = soundsLike(bank, cur);
+    if (v.empty()) return cur;
+    int pos = 0;
+    for (size_t i = 0; i < v.size(); ++i) if (v[i] == cur) pos = static_cast<int>(i);
+    pos = (pos + d + static_cast<int>(v.size())) % static_cast<int>(v.size());
+    return v[static_cast<size_t>(pos)];
+}
+inline juce::String soundName(const nexus::SoundBank& bank, int i) { return bank.size() > 0 ? juce::String::fromUTF8(bank.get(i).name.c_str()) : u8("—"); }
+
+// forma de onda real do som (miniatura)
+inline void drawWave(juce::Graphics& g, juce::Rectangle<float> r, const nexus::SoundBank& bank, int idx) {
+    if (bank.size() <= 0) return;
+    const auto& s = bank.get(idx);
+    const float* d = s.data.data(); const size_t n = s.data.size();
+    if (n < 2) return;
+    const size_t len = juce::jmin(n, static_cast<size_t>(48000));
+    const int cols = juce::jmax(2, static_cast<int>(r.getWidth()));
+    float mx = 1e-6f;
+    for (size_t i = 0; i < len; ++i) mx = juce::jmax(mx, std::abs(d[i]));
+    juce::Path p;
+    for (int c = 0; c < cols; ++c) {
+        const size_t a = len * static_cast<size_t>(c) / static_cast<size_t>(cols), b = juce::jmax(a + 1, len * static_cast<size_t>(c + 1) / static_cast<size_t>(cols));
+        float pk = 0; for (size_t i = a; i < b && i < len; ++i) pk = juce::jmax(pk, std::abs(d[i]));
+        const float h = pk / mx * r.getHeight() * 0.5f, x = r.getX() + static_cast<float>(c);
+        p.addRectangle(x, r.getCentreY() - h, 1.0f, juce::jmax(1.0f, 2.0f * h));
+    }
+    g.setColour(accent); g.fillPath(p);
+}
+
+// ============================================================================ base das telas
+struct Screen : public juce::Component {
+    explicit Screen(Host& h) : host(h), e(h.engine) {}
+    virtual void refresh() { repaint(); }
+    virtual void tick() {}
+    Host& host;
+    nexus::Engine& e;
+};
+
+// ============================================================================ barra superior (kit)
+class TopBar : public juce::Component {
+public:
+    explicit TopBar(Host& h) : host(h) {
+        for (auto* b : {&prev, &next, &kit, &presets, &save}) addAndMakeVisible(b);
+        prev.onClick = [this] { host.stepKit(-1); refresh(); };
+        next.onClick = [this] { host.stepKit(+1); refresh(); };
+        kit.onClick = [this] { host.kitMenu(&kit); };
+        presets.onClick = [this] { host.kitMenu(&presets); };
+        save.onClick = [this] { host.saveKit(); };
+        prev.fontSize = next.fontSize = 22.0f; kit.rajFont = false; kit.style = Button::Flat;
+    }
+    std::function<juce::String()> status;
+    void refresh() { kit.setButtonText(""); repaint(); }
+    void paint(juce::Graphics& g) override {
+        auto kb = kit.getBounds().toFloat();
+        box(g, kb, edge2);
+        label(g, "Kit", kb.toNearestInt().reduced(46, 0).withTrimmedTop(6).withHeight(14), body(11.0f), dim);
+        label(g, host.kitName(), kb.toNearestInt().reduced(46, 0).withTrimmedTop(19).withHeight(20), body(16.0f, true), text);
+        label(g, u8("▾"), kb.toNearestInt().reduced(14, 0), body(12.0f), dim, juce::Justification::centredRight);
+        { // ícone de pasta
+            juce::Path p; auto r = juce::Rectangle<float>(kb.getX() + 14, kb.getCentreY() - 8, 20, 16);
+            p.startNewSubPath(r.getX(), r.getY()); p.lineTo(r.getX() + 7, r.getY()); p.lineTo(r.getX() + 9, r.getY() + 3); p.lineTo(r.getRight(), r.getY() + 3);
+            p.lineTo(r.getRight(), r.getBottom()); p.lineTo(r.getX(), r.getBottom()); p.closeSubPath();
+            g.setColour(juce::Colour(0xffc9ced4)); g.strokePath(p, juce::PathStrokeType(1.6f));
+        }
+        auto st = statusRect.toFloat();
+        box(g, st, edge2);
+        led(g, {st.getX() + 16, st.getCentreY()}, 8.0f, accent, true);
+        label(g, status ? status() : juce::String(), statusRect.withTrimmedLeft(28), mono(12.5f), juce::Colour(0xffc9ced4));
+    }
+    void resized() override {
+        auto r = getLocalBounds();
+        prev.setBounds(r.removeFromLeft(48)); r.removeFromLeft(10);
+        kit.setBounds(r.removeFromLeft(380)); r.removeFromLeft(10);
+        next.setBounds(r.removeFromLeft(48)); r.removeFromLeft(10);
+        save.setBounds(r.removeFromRight(48)); r.removeFromRight(10);
+        presets.setBounds(r.removeFromRight(120)); r.removeFromRight(10);
+        statusRect = r.removeFromLeft(juce::jmin(360, r.getWidth()));
+    }
+private:
+    Host& host;
+    Button prev{u8("‹")}, next{u8("›")}, kit{""}, presets{u8("☆ KITS")}, save{u8("SALVAR")};
+    juce::Rectangle<int> statusRect;
+};
+
+// ============================================================================ faixa de volumes (8 canais)
+class VolBar : public Screen {
+public:
+    struct Cell { juce::String name; std::function<float()> get; std::function<void(float)> set; std::function<float()> meter;
+                  std::function<bool()> mute, solo; std::function<void(bool)> setMute, setSolo; float hi = 1.5f; };
+    explicit VolBar(Host& h) : Screen(h) {
+        for (int i = 0; i < 8; ++i) {
+            auto& u = ui[i];
+            addAndMakeVisible(u.slider); addAndMakeVisible(u.meter); addAndMakeVisible(u.m); addAndMakeVisible(u.s);
+            u.slider.showHeader = false;
+            u.m.fontSize = u.s.fontSize = 12.0f;
+            u.m.onClick = [this, i] { if (cells[static_cast<size_t>(i)].setMute) cells[static_cast<size_t>(i)].setMute(!cells[static_cast<size_t>(i)].mute()); host.changed(); refresh(); };
+            u.s.onClick = [this, i] { if (cells[static_cast<size_t>(i)].setSolo) cells[static_cast<size_t>(i)].setSolo(!cells[static_cast<size_t>(i)].solo()); host.changed(); refresh(); };
+        }
+    }
+    int selected = -1;
+    void setCells(std::vector<Cell> c) {
+        cells = std::move(c);
+        for (int i = 0; i < 8; ++i) {
+            auto& u = ui[i];
+            const bool has = i < static_cast<int>(cells.size());
+            u.slider.setVisible(has); u.meter.setVisible(has);
+            if (!has) { u.m.setVisible(false); u.s.setVisible(false); continue; }
+            auto& cl = cells[static_cast<size_t>(i)];
+            u.slider.setup(cl.name, 0.0f, cl.hi, 1.0f, cl.get, cl.set);
+            u.slider.onChange = [this] { host.changed(); repaint(); };
+            u.meter.level = cl.meter;
+            u.m.setVisible(static_cast<bool>(cl.setMute)); u.s.setVisible(static_cast<bool>(cl.setSolo));
+        }
+        refresh();
+    }
+    void refresh() override {
+        for (int i = 0; i < static_cast<int>(cells.size()) && i < 8; ++i) {
+            auto& cl = cells[static_cast<size_t>(i)];
+            ui[i].m.active = cl.mute && cl.mute(); ui[i].s.active = cl.solo && cl.solo();
+            ui[i].m.tint = amber;
+            ui[i].m.repaint(); ui[i].s.repaint(); ui[i].slider.repaint();
+        }
+        repaint();
+    }
+    void tick() override { for (auto& u : ui) if (u.meter.isVisible()) u.meter.tick(); }
+    void paint(juce::Graphics& g) override {
+        g.setColour(juce::Colour(0xff0c0d0f)); g.fillRoundedRectangle(getLocalBounds().toFloat(), 14.0f);
+        for (int i = 0; i < static_cast<int>(cells.size()) && i < 8; ++i) {
+            auto r = cellRect(i).toFloat();
+            const bool sel = i == selected;
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff1d2024), 0, r.getY(), juce::Colour(0xff121416), 0, r.getBottom(), false));
+            g.fillRoundedRectangle(r, 10.0f);
+            g.setColour(sel ? accent : juce::Colour(0xff2a2e33)); g.drawRoundedRectangle(r.reduced(0.5f), 10.0f, 1.0f);
+            auto top = r.toNearestInt().reduced(10, 8).removeFromTop(18);
+            const auto& cl = cells[static_cast<size_t>(i)];
+            label(g, cl.name, top, raj(14.5f), sel ? accent : text);
+            const float v = cl.get ? cl.get() : 0.0f;
+            label(g, v <= 0.0001f ? u8("−∞") : dbText(20.0f * std::log10(v), 1), top, mono(11.0f), muted, juce::Justification::centredRight);
+        }
+    }
+    void resized() override {
+        for (int i = 0; i < 8; ++i) {
+            auto r = cellRect(i).reduced(10, 8);
+            r.removeFromTop(22);
+            ui[i].slider.setBounds(r.removeFromTop(30));
+            r.removeFromTop(6);
+            auto bot = r.removeFromTop(24);
+            ui[i].s.setBounds(bot.removeFromRight(28)); bot.removeFromRight(4);
+            ui[i].m.setBounds(bot.removeFromRight(28)); bot.removeFromRight(8);
+            ui[i].meter.setBounds(bot.withSizeKeepingCentre(bot.getWidth(), 6));
+        }
+    }
+private:
+    juce::Rectangle<int> cellRect(int i) const {
+        auto r = getLocalBounds().reduced(8);
+        const int w = (r.getWidth() - 7 * 8) / 8;
+        return {r.getX() + i * (w + 8), r.getY(), w, r.getHeight()};
+    }
+    struct UI { Slider slider; Meter meter; Button m{"M"}, s{"S"}; };
+    UI ui[8];
+    std::vector<Cell> cells;
+};
+
+// ============================================================================ MODO HX (trigger no bumbo + microfone)
+class HxScreen : public Screen {
+public:
+    explicit HxScreen(Host& h) : Screen(h) {
+        kitImg = img(BinaryData::bateriahx_png, BinaryData::bateriahx_pngSize);
+        for (int z = 0; z < nexus::kNumZones; ++z) {
+            chips[z].setButtonText(zoneName(z)); chips[z].style = Button::Tab; chips[z].fontSize = 12.5f;
+            chips[z].onClick = [this, z] { select(z); };
+            addAndMakeVisible(chips[z]);
+        }
+        for (auto* c : std::initializer_list<juce::Component*>{&sPrev, &sNext, &sens, &thr, &ret, &learn, &calib, &test, &micDet,
+                                                             &rev, &room, &antiFb, &compOn, &micSel, &stereo, &bypass, &auxBtn}) addAndMakeVisible(c);
+        sPrev.fontSize = sNext.fontSize = 20.0f;
+        sPrev.onClick = [this] { auto& z = e.params.zone[sel]; z.sound = stepSound(e.soundBank(), z.sound.load(), -1); e.params.manualZone[sel] = 850; host.changed(); repaint(); };
+        sNext.onClick = [this] { auto& z = e.params.zone[sel]; z.sound = stepSound(e.soundBank(), z.sound.load(), +1); e.params.manualZone[sel] = 850; host.changed(); repaint(); };
+        sens.setup("SENSIBILIDADE", -12, 24, 0, [this] { return e.params.zone[sel].inputGainDb.load(); }, [this](float v) { e.params.zone[sel].inputGainDb = v; }, [](float v) { return dbText(v); });
+        thr.setup("LIMIAR", -60, 0, -30, [this] { return e.params.zone[sel].thresholdDb.load(); }, [this](float v) { e.params.zone[sel].thresholdDb = v; }, [](float v) { return dbText(v, 0); });
+        ret.setup("RETRIGGER", 10, 200, 70, [this] { return e.params.zone[sel].retriggerMs.load(); }, [this](float v) { e.params.zone[sel].retriggerMs = v; }, [](float v) { return juce::String(juce::roundToInt(v)) + " ms"; });
+        for (auto* s : {&sens, &thr, &ret}) s->onChange = [this] { host.changed(); };
+        learn.onClick = [this] { e.status.learnedZone = -1; e.params.learn = !e.params.learn.load(); learnTicks = 300; };
+        calib.onClick = [this] { e.params.calibZone = e.params.calibZone.load() >= 0 ? -1 : sel; e.status.calibDone = -1; };
+        test.style = Button::Outline; test.onClick = [this] { e.params.manualZone[sel] = 900; };
+        micDet.get = [this] { return e.params.eadMicDetect.load(); }; micDet.set = [this](bool v) { e.params.eadMicDetect = v; }; micDet.onChange = [this] { host.changed(); repaint(); };
+        rev.setup(u8("AMBIÊNCIA"), 0, 1, 0, [this] { return e.params.reverbWet.load(); }, [this](float v) { e.params.reverbWet = v; }, pct);
+        room.setup("SALA", 0, 1, 0.5f, [this] { return e.params.reverbRoom.load(); }, [this](float v) { e.params.reverbRoom = v; }, pct);
+        for (auto* s : {&rev, &room}) s->onChange = [this] { host.changed(); };
+        antiFb.get = [this] { return e.params.antiFeedback.load(); }; antiFb.set = [this](bool v) { e.params.antiFeedback = v; }; antiFb.onChange = [this] { host.changed(); };
+        compOn.get = [this] { return e.params.compOn.load(); }; compOn.set = [this](bool v) { e.params.compOn = v; }; compOn.onChange = [this] { host.changed(); };
+        micSel.a = "COND"; micSel.b = "DIN"; micSel.get = [this] { return e.params.micType.load(); }; micSel.set = [this](int v) { e.params.micType = v; }; micSel.onChange = [this] { host.changed(); };
+        stereo.get = [this] { return e.params.virtualStereo.load(); }; stereo.set = [this](bool v) { e.params.virtualStereo = v; }; stereo.onChange = [this] { host.changed(); };
+        bypass.useAccent = false; bypass.onColour = amber;
+        bypass.get = [this] { return e.params.bypass.load(); }; bypass.set = [this](bool v) { e.params.bypass = v; }; bypass.onChange = [this] { repaint(); };
+        auxBtn.style = Button::Outline; auxBtn.fontSize = 12.0f;
+        select(0);
+    }
+    std::function<void()> openSetupAudio;
+
+    void select(int z) {
+        sel = z;
+        for (int i = 0; i < nexus::kNumZones; ++i) chips[i].active = i == z;
+        micDet.setVisible(z != 0);
+        for (auto& c : chips) c.repaint();
+        resized(); repaint();
+    }
+    void refresh() override { auxBtn.onClick = openSetupAudio; repaint(); for (auto* c : getChildren()) c->repaint(); }
+    void tick() override {
+        bool any = false;
+        for (int z = 0; z < nexus::kNumZones; ++z) {
+            const unsigned hc = e.status.hitCount[z].load();
+            if (hc != lastHit[z]) { lastHit[z] = hc; flash[z] = 1.0f; any = true; }
+            else if (flash[z] > 0.02f) { flash[z] *= 0.82f; any = true; }
+        }
+        if (e.params.learn.load()) { if (--learnTicks <= 0) e.params.learn = false; }
+        const int lz = e.status.learnedZone.exchange(-1);
+        if (lz >= 0) select(lz);
+        learn.setButtonText(e.params.learn.load() ? u8("TOQUE…") : "APRENDER");
+        const int cz = e.params.calibZone.load();
+        calib.setButtonText(cz >= 0 ? "TOQUE " + juce::String(e.status.calibCount.load()) + "/8" : (e.status.calibDone.load() == sel ? u8("✓ CALIBRADO") : "CALIBRAR"));
+        const float gr = e.status.gainReductionDb.load();
+        if (any || std::abs(gr - lastGr) > 0.1f) { lastGr = gr; repaint(); }
+        const float tl = e.status.inputLevel[juce::jlimit(0, nexus::kMaxInputs - 1, e.params.eadTrigInput.load())].load();
+        const float ml = e.status.inputLevel[juce::jlimit(0, nexus::kMaxInputs - 1, e.params.eadMicInput.load())].load();
+        if (std::abs(tl - lastT) > 0.002f || std::abs(ml - lastM) > 0.002f) { lastT = tl; lastM = ml; repaint(inRect); }
+    }
+
+    void paint(juce::Graphics& g) override {
+        auto& bank = e.soundBank();
+        // --- bateria
+        auto kb = kitRect.toFloat();
+        g.setColour(juce::Colour(0xff060709)); g.fillRoundedRectangle(kb, 12.0f);
+        g.setGradientFill(juce::ColourGradient(glow(0.2f), kb.getCentreX(), kb.getY() + kb.getHeight() * 0.62f, juce::Colours::transparentBlack, kb.getCentreX() + 300, kb.getY() + kb.getHeight() * 0.62f, true));
+        g.fillRoundedRectangle(kb, 12.0f);
+        auto ir = juce::Rectangle<float>(kb.getX(), kb.getBottom() - 44 - 293, 520, 293);
+        // cone de captação do microfone
+        { juce::Path cone; const float ax = ir.getX() + 262, ay = ir.getY() + 51;
+          cone.startNewSubPath(ax, ay); cone.lineTo(ax + 112, ay + 210); cone.lineTo(ax - 112, ay + 210); cone.closeSubPath();
+          g.setGradientFill(juce::ColourGradient(glow(0.22f), ax, ay, juce::Colours::transparentBlack, ax, ay + 200, false)); g.fillPath(cone); }
+        g.drawImage(kitImg, ir, juce::RectanglePlacement::centred);
+        // brilho das peças nas batidas
+        static const float px[6] = {270, 155, 65, 205, 420, 120}, py[6] = {222, 190, 120, 95, 185, 35}, pr[6] = {82, 62, 58, 46, 70, 70};
+        for (int z = 0; z < nexus::kNumZones; ++z) {
+            const float f = flash[z] + (z == sel ? 0.35f : 0.0f);
+            if (f < 0.03f) continue;
+            auto c = juce::Rectangle<float>(pr[z] * 2, pr[z] * 2).withCentre({ir.getX() + px[z], ir.getY() + py[z]});
+            g.setColour(accent.withAlpha(juce::jmin(1.0f, f) * 0.9f)); g.drawEllipse(c, z == sel ? 3.0f : 2.0f);
+            g.setColour(accent.withAlpha(juce::jmin(1.0f, f) * 0.18f)); g.fillEllipse(c);
+        }
+        // trigger no aro do bumbo + microfone acima
+        { auto t = juce::Rectangle<float>(258, 218 - 87 + 0, 30, 18).translated(ir.getX(), ir.getY() + 0);
+          t.setY(ir.getY() + 131); g.setColour(accent.withAlpha(0.6f)); g.fillRoundedRectangle(t.expanded(3), 6);
+          g.setGradientFill(juce::ColourGradient(juce::Colour(0xff34383e), 0, t.getY(), juce::Colour(0xff121417), 0, t.getBottom(), false)); g.fillRoundedRectangle(t, 5);
+          led(g, {t.getRight() - 7, t.getCentreY()}, 6, accent, true);
+          tag(g, "TRIGGER", {t.getRight() + 6, t.getY() - 4}); }
+        { const float mx = ir.getX() + 262, my = ir.getY() + 5;
+          juce::Path boom; boom.startNewSubPath(mx, my + 3); boom.lineTo(mx + 138, my - 92);
+          g.setColour(juce::Colour(0xffb0b5bb)); g.strokePath(boom, juce::PathStrokeType(4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+          auto m = juce::Rectangle<float>(20, 46).withCentre({mx, my + 23});
+          g.setGradientFill(juce::ColourGradient(juce::Colour(0xff5f646b), m.getX(), 0, juce::Colour(0xffe3e6ea), m.getCentreX(), 0, true)); g.fillRoundedRectangle(m, 8);
+          g.setColour(juce::Colour(0xff2a2d31)); for (float y = m.getBottom() - 16; y < m.getBottom() - 2; y += 3) g.fillRect(m.getX() + 3, y, m.getWidth() - 6, 1.5f);
+          tag(g, "MIC", {mx + 20, my + 4}); }
+        // etiqueta de força
+        const unsigned v = static_cast<unsigned>(juce::roundToInt(e.status.lastVelocity[0].load() * 127.0f));
+        { auto t = juce::Rectangle<float>(kb.getX() + 10, kb.getY() + 10, 200, 22);
+          g.setColour(accent); g.fillRoundedRectangle(t, 6); label(g, u8("BUMBO · TRIGGER · VEL ") + juce::String(v), t.toNearestInt(), mono(11.5f), juce::Colour(0xff0a0a0a), juce::Justification::centred); }
+        label(g, u8("VISÃO DO BATERISTA"), kitRect.withTrimmedTop(12).withHeight(14).withTrimmedRight(12), raj(11.5f, 1), dim, juce::Justification::centredRight);
+        label(g, u8("Trigger preso no aro do bumbo · Mic a ~1 m acima do kit, entre os tons, apontado para a caixa"),
+              kitRect.withTrimmedLeft(12).withTrimmedBottom(10).removeFromBottom(16), body(11.5f), muted);
+
+        // --- som da peça
+        box(g, soundRect.toFloat());
+        auto sr = soundRect.reduced(14, 10); sr.removeFromTop(36);
+        auto line = sr.removeFromTop(34);
+        auto nameR = line.reduced(42, 0).withTrimmedRight(70);
+        label(g, sel == 0 ? u8("Som do bumbo · vem do trigger") : u8("Som da peça · reconhecida pelo microfone"), nameR.removeFromTop(14), body(11.0f), dim);
+        label(g, soundName(bank, e.params.zone[sel].sound.load()), nameR, body(14.5f, true), text);
+        { auto bdg = juce::Rectangle<int>(line.getRight() - 42 - 66, line.getY() + 8, 62, 18).toFloat();
+          const auto c = sel == 0 ? accent : mic; g.setColour(c); g.drawRoundedRectangle(bdg, 5, 1); label(g, sel == 0 ? "TRIGGER" : "MIC", bdg.toNearestInt(), mono(10.5f), c, juce::Justification::centred); }
+        sr.removeFromTop(6);
+        drawWave(g, sr.removeFromTop(30).toFloat(), bank, e.params.zone[sel].sound.load());
+
+        // --- detecção
+        box(g, detRect.toFloat());
+        auto dr = detRect.reduced(16, 12);
+        label(g, sel == 0 ? u8("⌖ TRIGGER (BUMBO)") : u8("⌖ DETECÇÃO (") + zoneName(sel) + ")", dr.removeFromTop(20), raj(15.0f), text);
+        if (sel != 0) label(g, "PELO MIC", micDet.getBounds().translated(-74, 0).withWidth(68), raj(11.5f), dim, juce::Justification::centredRight);
+        else { led(g, {static_cast<float>(detRect.getRight()) - 96, static_cast<float>(detRect.getY()) + 22}, 9, accent, true);
+               label(g, "Entrada " + juce::String(e.params.eadTrigInput.load() + 1), {detRect.getRight() - 84, detRect.getY() + 14, 70, 16}, body(12.0f), muted); }
+
+        // --- EQ / COMP / FX
+        box(g, eqRect.toFloat());
+        label(g, "EQ", eqRect.reduced(12, 8).removeFromTop(16), raj(14.0f), text);
+        drawEqCurve(g, eqRect.reduced(12, 8).withTrimmedTop(20).toFloat());
+        box(g, compRect.toFloat());
+        { auto cr = compRect.reduced(12, 8); auto t = cr.removeFromTop(18);
+          label(g, "COMP", t, raj(14.0f), text);
+          const float gr = e.status.gainReductionDb.load();
+          label(g, dbText(-std::abs(gr)), t.withTrimmedRight(52), mono(11.0f), muted, juce::Justification::centredRight);
+          cr.removeFromTop(8); auto bars = cr.removeFromTop(14);
+          const int on = juce::jlimit(0, 12, juce::roundToInt(std::abs(gr) / 1.0f));
+          const float w = (static_cast<float>(bars.getWidth()) - 33.0f) / 12.0f;
+          for (int i = 0; i < 12; ++i) { g.setColour(i < on ? accent : juce::Colour(0xff24272b)); g.fillRoundedRectangle(static_cast<float>(bars.getX()) + static_cast<float>(i) * (w + 3.0f), static_cast<float>(bars.getY()), w, 14.0f, 2.0f); } }
+        box(g, fxRect.toFloat());
+        { auto fr = fxRect.reduced(12, 8);
+          label(g, "FX", fr.removeFromTop(18), raj(14.0f), text);
+          label(g, "ANTI-RETORNO", antiFb.getBounds().withX(fxRect.getX() + 12).withWidth(110), raj(12.0f, 1), muted); }
+
+        // --- entradas
+        box(g, inRect.toFloat());
+        { auto r = inRect.reduced(16, 10);
+          const int w = r.getWidth() / 3;
+          const int ti = e.params.eadTrigInput.load(), mi = e.params.eadMicInput.load(), m2 = e.params.eadMic2Input.load();
+          auto col = [&](juce::Rectangle<int> c, const juce::String& n, const juce::String& role, float lvl, juce::Colour cc) {
+              auto t = c.removeFromTop(16); label(g, n, t, mono(11.5f), cc); label(g, role, t, body(11.5f), dim, juce::Justification::centredRight);
+              c.removeFromTop(6); wellBar(g, c.removeFromTop(10).toFloat(), lvl, cc);
+          };
+          col(r.removeFromLeft(w - 12), u8("TRIG · ENTRADA ") + juce::String(ti + 1), "Bumbo", levelToFrac(e.status.inputLevel[juce::jlimit(0, 15, ti)].load()), accent); r.removeFromLeft(12);
+          col(r.removeFromLeft(w - 12), u8("MIC · ENTRADA ") + juce::String(mi + 1), u8("Som acústico"), levelToFrac(e.status.inputLevel[juce::jlimit(0, 15, mi)].load()), mic); r.removeFromLeft(12);
+          if (m2 >= 0) col(r, u8("MIC 2 · ENTRADA ") + juce::String(m2 + 1), u8("Estéreo real"), levelToFrac(e.status.inputLevel[juce::jlimit(0, 15, m2)].load()), mic);
+          else col(r, "AUX", "Desativados", 0.0f, faint); }
+        box(g, swRect.toFloat());
+        label(g, "MIC", micSel.getBounds().translated(-40, 0).withWidth(34), raj(12.5f), juce::Colour(0xffc9ced4));
+        label(g, u8("ESTÉREO"), stereo.getBounds().translated(-64, 0).withWidth(58), raj(12.5f), juce::Colour(0xffc9ced4));
+        const bool bp = e.params.bypass.load();
+        label(g, "BYPASS", bypass.getBounds().translated(-58, 0).withWidth(54), raj(12.5f), bp ? amber : juce::Colour(0xffc9ced4));
+        label(g, bp ? u8("SÓ ACÚSTICO") : "OFF", bypass.getBounds().translated(52, 0).withWidth(90), mono(10.5f), bp ? amber : dim);
+    }
+
+    void resized() override {
+        auto r = getLocalBounds();
+        auto row = r.removeFromTop(414); r.removeFromTop(10);
+        kitRect = row.removeFromLeft(520); row.removeFromLeft(10);
+        auto right = row.removeFromRight(210); row.removeFromRight(10);
+        soundRect = row.removeFromTop(140); row.removeFromTop(10); detRect = row;
+        eqRect = right.removeFromTop(76); right.removeFromTop(10);
+        compRect = right.removeFromTop(66); right.removeFromTop(10); fxRect = right;
+        swRect = r.removeFromRight(340); r.removeFromRight(10); inRect = r;
+
+        { auto s = soundRect.reduced(14, 10);
+          auto chipsR = s.removeFromTop(28); const int w = (chipsR.getWidth() - 5 * 4) / 6;
+          for (int i = 0; i < 6; ++i) chips[i].setBounds(chipsR.getX() + i * (w + 4), chipsR.getY(), w, 28);
+          s.removeFromTop(8); auto line = s.removeFromTop(34);
+          sPrev.setBounds(line.removeFromLeft(32).withSizeKeepingCentre(32, 32)); sNext.setBounds(line.removeFromRight(32).withSizeKeepingCentre(32, 32)); }
+        { auto d = detRect.reduced(16, 12); auto t = d.removeFromTop(22);
+          micDet.setBounds(t.removeFromRight(44).withSizeKeepingCentre(44, 22));
+          d.removeFromTop(8);
+          for (auto* s : {&sens, &thr, &ret}) { s->setBounds(d.removeFromTop(46)); d.removeFromTop(8); }
+          auto b = d.removeFromBottom(42); const int w = (b.getWidth() - 16) / 3;
+          learn.setBounds(b.removeFromLeft(w)); b.removeFromLeft(8); calib.setBounds(b.removeFromLeft(w)); b.removeFromLeft(8); test.setBounds(b); }
+        { auto c = compRect.reduced(12, 8); compOn.setBounds(c.removeFromTop(20).removeFromRight(40)); }
+        { auto f = fxRect.reduced(12, 8); f.removeFromTop(26);
+          rev.setBounds(f.removeFromTop(46)); f.removeFromTop(10); room.setBounds(f.removeFromTop(46)); f.removeFromTop(14);
+          antiFb.setBounds(f.removeFromTop(24).removeFromRight(44)); }
+        { auto s = swRect.reduced(14, 5); auto r1 = s.removeFromTop(26); s.removeFromTop(4); auto r2 = s.removeFromTop(26);
+          r1.removeFromLeft(40); micSel.setBounds(r1.removeFromLeft(104).withSizeKeepingCentre(104, 24));
+          stereo.setBounds(r1.removeFromRight(44).withSizeKeepingCentre(44, 24));
+          r2.removeFromLeft(62); bypass.setBounds(r2.removeFromLeft(44).withSizeKeepingCentre(44, 24));
+          auxBtn.setBounds(r2.removeFromRight(70).withSizeKeepingCentre(70, 24)); }
+    }
+
+private:
+    void tag(juce::Graphics& g, const juce::String& t, juce::Point<float> p) {
+        auto r = juce::Rectangle<float>(p.x, p.y, static_cast<float>(raj(13.0f).getStringWidth(t)) + 18, 24);
+        g.setColour(juce::Colours::black.withAlpha(0.78f)); g.fillRoundedRectangle(r, 6);
+        g.setColour(accent); g.drawRoundedRectangle(r, 6, 1);
+        label(g, t, r.toNearestInt(), raj(13.0f), accent, juce::Justification::centred);
+    }
+    void drawEqCurve(juce::Graphics& g, juce::Rectangle<float> r) {
+        nexus::Biquad lo, mid, hi; const double fs = 48000.0;
+        lo.setLowShelf(fs, 120.0, e.params.eqLowDb.load()); mid.setPeaking(fs, 1200.0, 0.9, e.params.eqMidDb.load()); hi.setHighShelf(fs, 7000.0, e.params.eqHighDb.load());
+        juce::Path p;
+        for (int i = 0; i < 80; ++i) {
+            const double t = i / 79.0, f = 20.0 * std::pow(1000.0, t);
+            const double db = lo.magnitudeDb(fs, f) + mid.magnitudeDb(fs, f) + hi.magnitudeDb(fs, f);
+            const float y = r.getCentreY() - static_cast<float>(juce::jlimit(-14.0, 14.0, db)) / 14.0f * r.getHeight() * 0.5f;
+            const float x = r.getX() + static_cast<float>(t) * r.getWidth();
+            if (i == 0) p.startNewSubPath(x, y); else p.lineTo(x, y);
+        }
+        g.setColour(accent); g.strokePath(p, juce::PathStrokeType(2.0f));
+    }
+
+    juce::Image kitImg;
+    int sel = 0, learnTicks = 0;
+    unsigned lastHit[nexus::kNumZones] = {};
+    float flash[nexus::kNumZones] = {}, lastGr = 0, lastT = 0, lastM = 0;
+    juce::Rectangle<int> kitRect, soundRect, detRect, eqRect, compRect, fxRect, inRect, swRect;
+    Button chips[nexus::kNumZones], sPrev{u8("‹")}, sNext{u8("›")}, learn{"APRENDER"}, calib{"CALIBRAR"}, test{u8("▶ TESTAR")}, auxBtn{"+ AUX"};
+    Slider sens, thr, ret, rev, room;
+    Toggle micDet, antiFb, compOn, stereo, bypass;
+    Selector micSel;
+};
+
+// ============================================================================ MÓDULO (bateria eletrônica, 16 canais)
+class ModScreen : public Screen {
+public:
+    explicit ModScreen(Host& h) : Screen(h) {
+        kitImg = img(BinaryData::bateriamodulo_jpg, BinaryData::bateriamodulo_jpgSize);
+        for (auto* c : std::initializer_list<juce::Component*>{&ohSel, &viewSel, &inPrev, &inNext, &sens, &thr, &sPrev, &sNext, &test, &list}) addAndMakeVisible(c);
+        ohSel.a = "PADS"; ohSel.b = "OVERHEAD";
+        ohSel.get = [this] { return e.params.ohEnabled.load() ? 1 : 0; }; ohSel.set = [this](int v) { e.params.ohEnabled = v == 1; };
+        ohSel.onChange = [this] { host.changed(); if (onLayoutChanged) onLayoutChanged(); repaint(); };
+        viewSel.a = "KIT"; viewSel.b = "CANAIS";
+        viewSel.get = [this] { return canais ? 1 : 0; }; viewSel.set = [this](int v) { canais = v == 1; };
+        viewSel.onChange = [this] { updateVisibility(); repaint(); };
+        inPrev.fontSize = inNext.fontSize = sPrev.fontSize = sNext.fontSize = 20.0f;
+        inPrev.onClick = [this] { auto& p = e.params.pad[sel]; p.inputChannel = (p.inputChannel.load() + nexus::kMaxInputs - 1) % nexus::kMaxInputs; host.changed(); repaint(); };
+        inNext.onClick = [this] { auto& p = e.params.pad[sel]; p.inputChannel = (p.inputChannel.load() + 1) % nexus::kMaxInputs; host.changed(); repaint(); };
+        sens.setup("SENSIBILIDADE", -12, 24, 0, [this] { return e.params.pad[sel].inputGainDb.load(); }, [this](float v) { e.params.pad[sel].inputGainDb = v; }, [](float v) { return dbText(v); });
+        thr.setup("LIMIAR", -60, 0, -36, [this] { return e.params.pad[sel].thresholdDb.load(); }, [this](float v) { e.params.pad[sel].thresholdDb = v; }, [](float v) { return dbText(v, 0); });
+        for (auto* s : {&sens, &thr}) s->onChange = [this] { host.changed(); repaint(); };
+        sPrev.onClick = [this] { auto& p = e.params.pad[sel]; p.sound = stepSound(e.soundBank(), p.sound.load(), -1); e.params.manualHit[sel] = 850; host.changed(); repaint(); };
+        sNext.onClick = [this] { auto& p = e.params.pad[sel]; p.sound = stepSound(e.soundBank(), p.sound.load(), +1); e.params.manualHit[sel] = 850; host.changed(); repaint(); };
+        test.style = Button::Outline; test.onClick = [this] { e.params.manualHit[sel] = 900; };
+        list.onPick = [this](int i) { select(i); canais = false; updateVisibility(); };
+        list.owner = this;
+        updateVisibility();
+    }
+    std::function<void()> onLayoutChanged;
+    std::function<void()> openSetupAudio;
+    int sel = 1;
+
+    void select(int i) { sel = juce::jlimit(0, nexus::kNumPads - 1, i); repaint(); }
+    bool isOh(int p) const { return e.params.ohEnabled.load() && p >= 7; }
+    void refresh() override { repaint(); list.repaint(); }
+    void tick() override {
+        bool any = false;
+        for (int p = 0; p < nexus::kNumPads; ++p) {
+            const unsigned hc = e.status.hitCount[p].load();
+            if (hc != lastHit[p]) { lastHit[p] = hc; flash[p] = 1.0f; any = true; }
+            else if (flash[p] > 0.02f) { flash[p] *= 0.82f; any = true; }
+        }
+        if (any) { repaint(); if (canais) list.repaint(); }
+        else repaint(sideRect);
+    }
+
+    void paint(juce::Graphics& g) override {
+        auto top = getLocalBounds().removeFromTop(34);
+        label(g, u8("BATERIA ELETRÔNICA"), top.withWidth(200), raj(18.0f), text);
+        label(g, e.params.ohEnabled.load() ? u8("Tambores: trigger 1–7 · chimbal e pratos: overheads")
+                                           : u8("16 canais · toque numa peça para trocar o som dela"),
+              top.withTrimmedLeft(206).withWidth(420), body(12.5f), dim);
+        label(g, "CHIMBAL E PRATOS", ohSel.getBounds().translated(-128, 0).withWidth(122), mono(11.0f), dim, juce::Justification::centredRight);
+        if (canais) return;
+        // --- kit
+        auto kr = kitRect.toFloat();
+        g.setColour(juce::Colours::black); g.fillRoundedRectangle(kr, 12.0f);
+        g.drawImage(kitImg, kr.withHeight(kr.getWidth() * 941.0f / 1671.0f), juce::RectanglePlacement::fillDestination);
+        for (int p = 0; p < nexus::kNumPads; ++p) {
+            auto c = spot(p); const bool s = p == sel, oh = isOh(p);
+            const float f = flash[p];
+            const auto col = oh ? mic : accent;
+            const float d = s ? kSpot[p][2] + 22.0f : (oh ? 16.0f : 18.0f);
+            auto rr = juce::Rectangle<float>(d, d).withCentre(c);
+            if (f > 0.03f) { g.setColour(col.withAlpha(0.35f * f)); g.fillEllipse(rr.expanded(10 * f)); }
+            g.setColour(s ? col.withAlpha(0.16f) : (oh ? col.withAlpha(0.18f) : col.withAlpha(0.35f))); g.fillEllipse(rr);
+            g.setColour(col);
+            if (oh) { juce::Path pth; pth.addEllipse(rr); juce::Path dash; const float dl[2] = {4.0f, 3.0f};
+                      juce::PathStrokeType(s ? 3.0f : 1.5f).createDashedStroke(dash, pth, dl, 2); g.fillPath(dash); }
+            else g.drawEllipse(rr, s ? 3.0f : 2.0f);
+            const juce::String t = s ? juce::String(padName(p)) + (oh ? u8(" · OVERHEAD") : u8(" · CH ") + juce::String(p + 1)) : (oh ? juce::String("OH") : juce::String(p + 1));
+            const auto f13 = raj(12.5f);
+            auto tr = juce::Rectangle<float>(static_cast<float>(f13.getStringWidth(t)) + 16, 20).withCentre({c.x, c.y - d / 2 - 14});
+            g.setColour(s ? col : juce::Colours::black.withAlpha(0.72f)); g.fillRoundedRectangle(tr, 6);
+            g.setColour(col.withAlpha(0.7f)); g.drawRoundedRectangle(tr, 6, 1);
+            label(g, t, tr.toNearestInt(), f13, s ? juce::Colour(0xff0a0a0a) : (oh ? mic : text), juce::Justification::centred);
+        }
+        // --- painel da peça
+        box(g, sideRect.toFloat());
+        auto r = sideRect.reduced(16, 14);
+        auto head = r.removeFromTop(26);
+        const bool oh = isOh(sel);
+        const juce::String ch = oh ? "OVERHEAD" : "CH " + juce::String(sel + 1);
+        auto bd = head.removeFromLeft(static_cast<int>(mono(11.5f).getStringWidth(ch)) + 16).withSizeKeepingCentre(static_cast<int>(mono(11.5f).getStringWidth(ch)) + 16, 20);
+        g.setColour((oh ? mic : accent).withAlpha(0.18f)); g.fillRoundedRectangle(bd.toFloat(), 4); label(g, ch, bd, mono(11.5f), oh ? mic : accent, juce::Justification::centred);
+        label(g, padName(sel), head.withTrimmedLeft(10), raj(20.0f), text);
+        led(g, {static_cast<float>(head.getRight()) - 6, static_cast<float>(head.getCentreY())}, 10, oh ? mic : accent, flash[sel] > 0.1f);
+        r.removeFromTop(10);
+        if (oh) {
+            auto n = r.removeFromTop(110).toFloat();
+            g.setColour(mic.withAlpha(0.08f)); g.fillRoundedRectangle(n, 10); g.setColour(mic.withAlpha(0.5f)); g.drawRoundedRectangle(n, 10, 1);
+            g.setColour(juce::Colour(0xffc9e9e6)); g.setFont(body(13.0f));
+            g.drawFittedText(u8("Pelos overheads: esta peça não usa pad. O som real vem dos microfones OVER E/D (entradas ")
+                             + juce::String(e.params.ohInputL.load() + 1) + " e " + juce::String(e.params.ohInputR.load() + 1)
+                             + u8("), então chimbal aberto, fechado e meio-aberto soam naturais."), n.reduced(12).toNearestInt(), juce::Justification::topLeft, 6);
+            return;
+        }
+        auto inl = r.removeFromTop(40);
+        label(g, "Entrada " + juce::String(e.params.pad[sel].inputChannel.load() + 1) + " da interface", inl.reduced(48, 0), body(13.0f), muted, juce::Justification::centred);
+        r.removeFromTop(8);
+        { auto m = r.removeFromTop(10).toFloat();
+          const int ic = juce::jlimit(0, nexus::kMaxInputs - 1, e.params.pad[sel].inputChannel.load());
+          wellBar(g, m, levelToFrac(e.status.inputLevel[ic].load()), accent);
+          const float tf = juce::jlimit(0.0f, 1.0f, (e.params.pad[sel].thresholdDb.load() + 60.0f) / 60.0f);
+          g.setColour(juce::Colours::white); g.fillRect(m.getX() + tf * m.getWidth() - 1, m.getY() - 3, 2.0f, 16.0f); }
+        r.removeFromTop(118);
+        label(g, "SOM", r.removeFromTop(20), raj(13.5f), text);
+        auto sr = r.removeFromTop(48);
+        label(g, soundName(e.soundBank(), e.params.pad[sel].sound.load()), sr.reduced(44, 0).withTrimmedTop(4).withHeight(20), body(14.0f, true), accent, juce::Justification::centred);
+        drawWave(g, sr.reduced(44, 0).withTrimmedTop(26).toFloat(), e.soundBank(), e.params.pad[sel].sound.load());
+    }
+
+    void resized() override {
+        auto r = getLocalBounds();
+        auto top = r.removeFromTop(34); r.removeFromTop(10);
+        viewSel.setBounds(top.removeFromRight(150).withSizeKeepingCentre(150, 26)); top.removeFromRight(14);
+        ohSel.setBounds(top.removeFromRight(170).withSizeKeepingCentre(170, 26));
+        kitRect = r.withWidth(784).withHeight(juce::jmin(r.getHeight(), 441));
+        sideRect = r.withTrimmedLeft(794);
+        list.setBounds(r);
+        auto s = sideRect.reduced(16, 14); s.removeFromTop(36);
+        auto inl = s.removeFromTop(40); inPrev.setBounds(inl.removeFromLeft(40)); inNext.setBounds(inl.removeFromRight(40));
+        s.removeFromTop(18 + 10);
+        sens.setBounds(s.removeFromTop(46)); s.removeFromTop(8); thr.setBounds(s.removeFromTop(46)); s.removeFromTop(16);
+        s.removeFromTop(20); auto sr = s.removeFromTop(48);
+        sPrev.setBounds(sr.removeFromLeft(36).withSizeKeepingCentre(36, 36)); sNext.setBounds(sr.removeFromRight(36).withSizeKeepingCentre(36, 36));
+        s.removeFromTop(12); test.setBounds(s.removeFromTop(44));
+    }
+    void mouseDown(const juce::MouseEvent& ev) override {
+        if (canais || !kitRect.contains(ev.getPosition())) return;
+        int best = -1; float bd = 1e9f;
+        for (int p = 0; p < nexus::kNumPads; ++p) { const float d = spot(p).getDistanceFrom(ev.position); if (d < bd) { bd = d; best = p; } }
+        if (best >= 0 && bd < 70.0f) select(best);
+    }
+
+    // lista de canais
+    struct ChannelList : public juce::Component {
+        ModScreen* owner = nullptr;
+        std::function<void(int)> onPick;
+        void paint(juce::Graphics& g) override {
+            auto& e = owner->e;
+            for (int i = 0; i < nexus::kNumPads; ++i) {
+                auto r = rowRect(i);
+                const bool oh = owner->isOh(i), s = i == owner->sel;
+                g.setColour(juce::Colour(0xff0d0f11)); g.fillRoundedRectangle(r.toFloat(), 9);
+                g.setColour(s ? accent : (oh ? mic.withAlpha(0.45f) : juce::Colour(0xff22262a))); g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 9, 1);
+                auto c = r.reduced(10, 0);
+                auto b = c.removeFromLeft(48).withSizeKeepingCentre(48, 20);
+                g.setColour((oh ? mic : accent).withAlpha(0.18f)); g.fillRoundedRectangle(b.toFloat(), 4);
+                label(g, oh ? "OH" : "CH " + juce::String(i + 1), b, mono(11.0f), oh ? mic : accent, juce::Justification::centred);
+                c.removeFromLeft(10);
+                label(g, padName(i), c.removeFromLeft(100), raj(14.5f), text);
+                label(g, oh ? juce::String("OVER") : "IN " + juce::String(e.params.pad[i].inputChannel.load() + 1), c.removeFromLeft(50), mono(11.0f), dim);
+                const int ic = juce::jlimit(0, nexus::kMaxInputs - 1, e.params.pad[i].inputChannel.load());
+                wellBar(g, c.removeFromLeft(70).withSizeKeepingCentre(70, 8).toFloat(), oh ? 0.0f : levelToFrac(e.status.inputLevel[ic].load()), accent);
+                c.removeFromLeft(12);
+                label(g, oh ? u8("Som real · overheads") : soundName(e.soundBank(), e.params.pad[i].sound.load()), c.withTrimmedRight(16), body(12.5f), juce::Colour(0xffc9ced4));
+                label(g, u8("›"), c, body(14.0f), dim, juce::Justification::centredRight);
+            }
+        }
+        void mouseDown(const juce::MouseEvent& ev) override {
+            for (int i = 0; i < nexus::kNumPads; ++i) if (rowRect(i).contains(ev.getPosition())) { if (onPick) onPick(i); return; }
+        }
+        juce::Rectangle<int> rowRect(int i) const {
+            const int col = i / 8, row = i % 8, w = (getWidth() - 10) / 2, h = (getHeight() - 7 * 6) / 8;
+            return {col * (w + 10), row * (h + 6), w, h};
+        }
+    };
+
+private:
+    void updateVisibility() {
+        list.setVisible(canais);
+        for (auto* c : std::initializer_list<juce::Component*>{&inPrev, &inNext, &sens, &thr, &sPrev, &sNext, &test}) c->setVisible(!canais);
+        repaint();
+    }
+    juce::Point<float> spot(int p) const {
+        const float sx = static_cast<float>(kitRect.getWidth()) / 1671.0f;
+        return {static_cast<float>(kitRect.getX()) + kSpot[p][0] * sx, static_cast<float>(kitRect.getY()) + kSpot[p][1] * sx};
+    }
+    static constexpr float kSpot[nexus::kNumPads][3] = {
+        {810, 640, 54}, {490, 578, 46}, {540, 372, 40}, {775, 352, 40}, {1010, 368, 40}, {1150, 560, 44}, {1410, 650, 46}, {230, 430, 40},
+        {345, 75, 34}, {170, 190, 34}, {595, 155, 26}, {812, 160, 28}, {1025, 155, 26}, {1265, 95, 34}, {1500, 185, 32}, {1355, 362, 36}};
+    juce::Image kitImg;
+    bool canais = false;
+    unsigned lastHit[nexus::kNumPads] = {};
+    float flash[nexus::kNumPads] = {};
+    juce::Rectangle<int> kitRect, sideRect;
+    Selector ohSel, viewSel;
+    Button inPrev{u8("‹")}, inNext{u8("›")}, sPrev{u8("‹")}, sNext{u8("›")}, test{u8("▶ TESTAR")};
+    Slider sens, thr;
+    ChannelList list;
+};
+
+// ============================================================================ MIXER (mesa analógica + display do canal)
+class MixerScreen : public Screen {
+public:
+    explicit MixerScreen(Host& h) : Screen(h) {
+        for (auto* c : std::initializer_list<juce::Component*>{&eqLo, &eqMid, &eqHi, &cThr, &cRatio, &cAtt, &cRel, &cGain, &revSend, &dlySend, &pitch, &eqOn, &compOn, &pg1, &pg2}) addAndMakeVisible(c);
+        pg1.style = pg2.style = Button::Tab; pg1.fontSize = pg2.fontSize = 12.5f;
+        pg1.onClick = [this] { page = 0; build(); }; pg2.onClick = [this] { page = 1; build(); };
+        for (int i = 0; i < 8; ++i) {
+            auto& s = strips[i];
+            addAndMakeVisible(s.fader); addAndMakeVisible(s.pan); addAndMakeVisible(s.m); addAndMakeVisible(s.s); addAndMakeVisible(s.meter);
+            s.fader.vertical = true; s.pan.showHeader = false; s.pan.center = true;
+            s.m.fontSize = s.s.fontSize = 12.0f; s.m.tint = amber;
+            s.meter.vertical = true;
+        }
+        eqOn.get = [this] { auto* p = selPad(); return p == nullptr ? e.params.mEqOn.load() : true; };
+        eqOn.set = [this](bool v) { if (selPad() == nullptr) e.params.mEqOn = v; };
+    }
+    void refresh() override { build(); }
+    void build() {
+        hx = isHx(e);
+        pg1.setVisible(!hx); pg2.setVisible(!hx);
+        pg1.active = page == 0; pg2.active = page == 1; pg1.repaint(); pg2.repaint();
+        names.clear(); pads.clear();
+        if (hx) {
+            names = {"MIC", "BUMBO", "CAIXA", "CHIMBAL", "TOM 1", "TOM 2", "PRATO", "KIT"};
+            pads = {nullptr, &e.params.zone[0], &e.params.zone[1], &e.params.zone[2], &e.params.zone[3], &e.params.zone[4], &e.params.zone[5], nullptr};
+        } else {
+            for (int i = 0; i < 8; ++i) { const int p = page * 8 + i; names.push_back(padName(p)); pads.push_back(&e.params.pad[p]); }
+        }
+        sel = juce::jlimit(0, 7, sel);
+        for (int i = 0; i < 8; ++i) {
+            auto& s = strips[i];
+            auto* pp = pads[static_cast<size_t>(i)];
+            const int idx = hx ? i - 1 : page * 8 + i;
+            if (pp != nullptr) {
+                s.fader.setup("", 0, 1.5f, 1, [pp] { return pp->level.load(); }, [pp](float v) { pp->level = v; });
+                s.pan.setup("", -1, 1, 0, [pp] { return pp->pan.load(); }, [pp](float v) { pp->pan = v; });
+                s.m.onClick = [this, pp] { pp->mute = !pp->mute.load(); host.changed(); build(); };
+                s.s.onClick = [this, pp] { pp->solo = !pp->solo.load(); host.changed(); build(); };
+                s.m.active = pp->mute.load(); s.s.active = pp->solo.load();
+                s.m.setVisible(true); s.s.setVisible(true); s.pan.setVisible(true);
+                s.meter.level = [this, idx] { const int k = juce::jlimit(0, nexus::kNumPads - 1, idx); return flashOf(k); };
+            } else if (i == 0) {
+                s.fader.setup("", 0, 1.5f, 0.8f, [this] { return e.params.acousticLevel.load(); }, [this](float v) { e.params.acousticLevel = v; });
+                s.m.setVisible(false); s.s.setVisible(false); s.pan.setVisible(false);
+                s.meter.level = [this] { return levelToFrac(e.status.inputLevel[juce::jlimit(0, 15, e.params.eadMicInput.load())].load()); };
+            } else {
+                s.fader.setup("", 0, 1.5f, 1, [this] { return e.params.electronicLevel.load(); }, [this](float v) { e.params.electronicLevel = v; });
+                s.m.setVisible(false); s.s.setVisible(false); s.pan.setVisible(false);
+                s.meter.level = [this] { return levelToFrac(e.status.outputLevel.load()); };
+            }
+            s.fader.onChange = s.pan.onChange = [this] { host.changed(); repaint(); };
+        }
+        bindDisplay();
+        resized(); repaint();
+    }
+    void tick() override {
+        for (int k = 0; k < 22; ++k) {
+            const unsigned hc = k < nexus::kNumPads ? e.status.hitCount[k].load() : 0u;
+            if (k < nexus::kNumPads && hc != lastHit[k]) { lastHit[k] = hc; fl[k] = e.status.lastVelocity[k].load(); } else fl[k] *= 0.88f;
+        }
+        for (auto& s : strips) s.meter.tick();
+        const float gr = e.status.gainReductionDb.load();
+        if (std::abs(gr - lastGr) > 0.1f) { lastGr = gr; repaint(dispRect); }
+    }
+    void paint(juce::Graphics& g) override {
+        // display
+        auto d = dispRect.toFloat();
+        g.setColour(lcd); g.fillRoundedRectangle(d, 12);
+        g.setGradientFill(juce::ColourGradient(glow(0.12f), d.getX() + d.getWidth() * 0.3f, d.getY(), juce::Colours::transparentBlack, d.getX() + d.getWidth() * 0.3f + 500, d.getY() + 120, true));
+        g.fillRoundedRectangle(d, 12);
+        g.setColour(juce::Colours::white.withAlpha(0.018f)); for (float y = d.getY(); y < d.getBottom(); y += 3) g.fillRect(d.getX(), y, d.getWidth(), 1.0f);
+        g.setColour(juce::Colour(0xff1c2633)); g.drawRoundedRectangle(d.reduced(1), 12, 2);
+        auto hd = dispRect.reduced(16, 12).removeFromTop(24);
+        const juce::String mode = hx ? "MODO HX" : u8("BATERIA ELETRÔNICA");
+        auto chip = hd.removeFromLeft(static_cast<int>(mono(11.0f).getStringWidth(mode)) + 16).withSizeKeepingCentre(static_cast<int>(mono(11.0f).getStringWidth(mode)) + 16, 20);
+        g.setColour(accent); g.fillRoundedRectangle(chip.toFloat(), 4); label(g, mode, chip, mono(11.0f), juce::Colour(0xff0a0a0a), juce::Justification::centred);
+        hd.removeFromLeft(14);
+        label(g, selTitle(), hd.removeFromLeft(320), raj(20.0f), accent);
+        label(g, selSub(), hd.removeFromLeft(330), mono(11.5f), lcdDim);
+        auto sec = [&](juce::Rectangle<int> r, const juce::String& t) { label(g, t, r.removeFromTop(18), raj(14.0f), juce::Colour(0xffc9d6e4)); };
+        sec(colEq, "EQUALIZADOR"); sec(colComp, "COMPRESSOR" + (selPad() == nullptr && sel == 0 ? u8(" · MIC") : u8(" · GERAL"))); sec(colFx, "EFEITOS");
+        label(g, "ON", eqOn.getBounds().translated(-28, 0).withWidth(24), mono(11.0f), lcdDim, juce::Justification::centredRight);
+        label(g, "ON", compOn.getBounds().translated(-28, 0).withWidth(24), mono(11.0f), lcdDim, juce::Justification::centredRight);
+        { const float gr = std::abs(e.status.gainReductionDb.load());
+          auto b = juce::Rectangle<int>(colComp.getX() + 120, colComp.getY() + 4, colComp.getWidth() - 220, 10);
+          const int on = juce::jlimit(0, 12, juce::roundToInt(gr)); const float w = (static_cast<float>(b.getWidth()) - 22.0f) / 12.0f;
+          for (int i = 0; i < 12; ++i) { g.setColour(i < on ? accent : juce::Colour(0xff1a2330)); g.fillRoundedRectangle(static_cast<float>(b.getX()) + static_cast<float>(i) * (w + 2), static_cast<float>(b.getY()), w, 10, 1); } }
+        // mesa
+        auto c = consoleRect.toFloat();
+        g.setGradientFill(juce::ColourGradient(juce::Colour(0xff23272c), 0, c.getY(), juce::Colour(0xff15181b), 0, c.getBottom(), false)); g.fillRoundedRectangle(c, 12);
+        g.setColour(juce::Colour(0xff30353b)); g.drawRoundedRectangle(c.reduced(0.5f), 12, 1);
+        for (int i = 0; i < 8; ++i) {
+            auto r = stripRect(i);
+            if (i == sel) { g.setColour(accent.withAlpha(0.12f)); g.fillRoundedRectangle(r.toFloat(), 8); }
+            g.setColour(juce::Colours::black.withAlpha(0.55f)); g.drawVerticalLine(r.getX(), static_cast<float>(r.getY()) + 6, static_cast<float>(r.getBottom()) - 6);
+            auto tape = r.reduced(8, 6).removeFromTop(22).toFloat();
+            if (i == sel) { g.setColour(accent); g.fillRoundedRectangle(tape.expanded(2), 4); }
+            g.setColour(juce::Colour(0xffe7e3d6)); g.fillRoundedRectangle(tape, 3);
+            label(g, i < static_cast<int>(names.size()) ? names[static_cast<size_t>(i)] : juce::String(), tape.toNearestInt(), raj(13.5f), juce::Colour(0xff1a1a1a), juce::Justification::centred);
+            const auto& s = strips[i];
+            if (s.pan.isVisible()) label(g, "E          PAN          D", s.pan.getBounds().translated(0, -12).withHeight(12), mono(9.5f), dim, juce::Justification::centred);
+            const float v = s.fader.get ? s.fader.get() : 0.0f;
+            label(g, v <= 0.0001f ? u8("−∞") : dbText(20.0f * std::log10(v)), s.m.getBounds().translated(0, -24).withX(r.getX()).withWidth(r.getWidth()), mono(11.0f), juce::Colour(0xffc9ced4), juce::Justification::centred);
+            // régua do fader
+            auto fr = s.fader.getBounds();
+            g.setColour(juce::Colour(0xff6a7078).withAlpha(0.8f));
+            for (int y = fr.getY() + 15; y < fr.getBottom() - 15; y += 14) g.fillRect(fr.getX() - 4, y, 8, 1);
+        }
+    }
+    void resized() override {
+        auto r = getLocalBounds();
+        dispRect = r.removeFromTop(292); r.removeFromTop(10); consoleRect = r;
+        auto d = dispRect.reduced(16, 12);
+        auto hd = d.removeFromTop(24); d.removeFromTop(10);
+        pg2.setBounds(hd.removeFromRight(84).withSizeKeepingCentre(84, 26)); hd.removeFromRight(4); pg1.setBounds(hd.removeFromRight(84).withSizeKeepingCentre(84, 26));
+        const int w = (d.getWidth() - 36) / 3;
+        colEq = d.removeFromLeft(w); d.removeFromLeft(18); colComp = d.removeFromLeft(w); d.removeFromLeft(18); colFx = d;
+        auto place = [](juce::Rectangle<int> col, std::initializer_list<Slider*> ss) {
+            col.removeFromTop(26);
+            for (auto* s : ss) { s->setBounds(col.removeFromTop(44)); col.removeFromTop(6); }
+        };
+        place(colEq, {&eqLo, &eqMid, &eqHi});
+        { auto c = colComp; c.removeFromTop(26); cThr.setBounds(c.removeFromTop(44)); c.removeFromTop(6); cRatio.setBounds(c.removeFromTop(44)); c.removeFromTop(6);
+          auto two = c.removeFromTop(44); cAtt.setBounds(two.removeFromLeft(two.getWidth() / 2 - 6)); two.removeFromLeft(12); cRel.setBounds(two); c.removeFromTop(6);
+          cGain.setBounds(c.removeFromTop(44)); }
+        place(colFx, {&revSend, &dlySend, &pitch});
+        eqOn.setBounds(colEq.getRight() - 44, colEq.getY(), 40, 20);
+        compOn.setBounds(colComp.getRight() - 44, colComp.getY(), 40, 20);
+        for (int i = 0; i < 8; ++i) {
+            auto s = stripRect(i).reduced(8, 6);
+            s.removeFromTop(22 + 18);
+            strips[i].pan.setBounds(s.removeFromTop(22)); s.removeFromTop(6);
+            auto bot = s.removeFromBottom(26); s.removeFromBottom(30);
+            const int bw = 28; auto msr = bot.withSizeKeepingCentre(bw * 2 + 4, 26);
+            strips[i].m.setBounds(msr.removeFromLeft(bw)); msr.removeFromLeft(4); strips[i].s.setBounds(msr);
+            auto fz = s.withSizeKeepingCentre(80, s.getHeight());
+            strips[i].meter.setBounds(fz.removeFromRight(8).reduced(0, 15));
+            strips[i].fader.setBounds(fz.withSizeKeepingCentre(60, fz.getHeight()));
+        }
+    }
+    void mouseDown(const juce::MouseEvent& ev) override {
+        for (int i = 0; i < 8; ++i) if (stripRect(i).withHeight(36).contains(ev.getPosition())) { sel = i; bindDisplay(); repaint(); }
+    }
+private:
+    nexus::PadParams* selPad() const { return sel < static_cast<int>(pads.size()) ? pads[static_cast<size_t>(sel)] : nullptr; }
+    float flashOf(int k) const { return fl[juce::jlimit(0, 21, k)]; }
+    juce::String selTitle() const { return (hx ? juce::String() : "CANAL " + juce::String(page * 8 + sel + 1) + u8(" · ")) + (sel < static_cast<int>(names.size()) ? names[static_cast<size_t>(sel)] : juce::String()); }
+    juce::String selSub() const {
+        if (hx) return sel == 0 ? u8("Som acústico do microfone") : (sel == 7 ? u8("Todos os sons do kit") : (sel == 1 ? u8("Trigger · sample do bumbo") : u8("Pelo MIC · somada ao acústico")));
+        auto* p = selPad(); return p ? soundName(e.soundBank(), p->sound.load()) + u8(" · entrada ") + juce::String(p->inputChannel.load() + 1) : juce::String();
+    }
+    void bindDisplay() {
+        auto* p = selPad();
+        auto& P = e.params;
+        const bool micCh = hx && sel == 0;
+        if (p != nullptr) {
+            eqLo.setup("GRAVE", -12, 12, 0, [p] { return p->chEqLowDb.load(); }, [p](float v) { p->chEqLowDb = v; }, [](float v) { return dbText(v); });
+            eqMid.setup(u8("MÉDIO"), -12, 12, 0, [p] { return p->chEqMidDb.load(); }, [p](float v) { p->chEqMidDb = v; }, [](float v) { return dbText(v); });
+            eqHi.setup("AGUDO", -12, 12, 0, [p] { return p->chEqHighDb.load(); }, [p](float v) { p->chEqHighDb = v; }, [](float v) { return dbText(v); });
+            revSend.setup("ENVIO REVERB", 0, 2, 1, [p] { return p->revSend.load(); }, [p](float v) { p->revSend = v; }, pct);
+            dlySend.setup("ENVIO ECO", 0, 2, 1, [p] { return p->dlySend.load(); }, [p](float v) { p->dlySend = v; }, pct);
+            pitch.setup(u8("AFINAÇÃO"), -12, 12, 0, [p] { return p->pitchSemis.load(); }, [p](float v) { p->pitchSemis = v; }, [](float v) { return juce::String(v, 1).replaceCharacter('.', ',') + " st"; });
+            pitch.setVisible(true);
+        } else if (micCh) {
+            eqLo.setup("GRAVE", -12, 12, 0, [&P] { return P.eqLowDb.load(); }, [&P](float v) { P.eqLowDb = v; }, [](float v) { return dbText(v); });
+            eqMid.setup(u8("MÉDIO"), -12, 12, 0, [&P] { return P.eqMidDb.load(); }, [&P](float v) { P.eqMidDb = v; }, [](float v) { return dbText(v); });
+            eqHi.setup("AGUDO", -12, 12, 0, [&P] { return P.eqHighDb.load(); }, [&P](float v) { P.eqHighDb = v; }, [](float v) { return dbText(v); });
+            revSend.setup("ENVIO REVERB", 0, 2, 1, [&P] { return P.acRevSend.load(); }, [&P](float v) { P.acRevSend = v; }, pct);
+            dlySend.setup("ENVIO ECO", 0, 2, 1, [&P] { return P.acDlySend.load(); }, [&P](float v) { P.acDlySend = v; }, pct);
+            pitch.setVisible(false);
+        } else { // KIT / geral: EQ do mix
+            eqLo.setup("GRAVE", -12, 12, 0, [&P] { return P.mEqLowDb.load(); }, [&P](float v) { P.mEqLowDb = v; P.mEqOn = true; }, [](float v) { return dbText(v); });
+            eqMid.setup(u8("MÉDIO"), -12, 12, 0, [&P] { return P.mEqMidDb.load(); }, [&P](float v) { P.mEqMidDb = v; P.mEqOn = true; }, [](float v) { return dbText(v); });
+            eqHi.setup("AGUDO", -12, 12, 0, [&P] { return P.mEqHighDb.load(); }, [&P](float v) { P.mEqHighDb = v; P.mEqOn = true; }, [](float v) { return dbText(v); });
+            revSend.setup("REVERB", 0, 1, 0, [&P] { return P.reverbWet.load(); }, [&P](float v) { P.reverbWet = v; }, pct);
+            dlySend.setup("ECO", 0, 1, 0, [&P] { return P.delayMix.load(); }, [&P](float v) { P.delayMix = v; }, pct);
+            pitch.setVisible(false);
+        }
+        if (micCh) {
+            cThr.setup("LIMIAR", -48, 0, -18, [&P] { return P.compThresholdDb.load(); }, [&P](float v) { P.compThresholdDb = v; }, [](float v) { return dbText(v, 0); });
+            cRatio.setup("TAXA", 1, 20, 3, [&P] { return P.compRatio.load(); }, [&P](float v) { P.compRatio = v; }, [](float v) { return juce::String(v, 1).replaceCharacter('.', ',') + ":1"; });
+            cAtt.setup("ATAQUE", 1, 100, 8, [&P] { return P.compAttackMs.load(); }, [&P](float v) { P.compAttackMs = v; }, [](float v) { return juce::String(juce::roundToInt(v)) + " ms"; });
+            cRel.setup(u8("LIBERAÇÃO"), 20, 800, 120, [&P] { return P.compReleaseMs.load(); }, [&P](float v) { P.compReleaseMs = v; }, [](float v) { return juce::String(juce::roundToInt(v)) + " ms"; });
+            cGain.setup("GANHO", 0, 18, 0, [&P] { return P.compMakeupDb.load(); }, [&P](float v) { P.compMakeupDb = v; }, [](float v) { return dbText(v); });
+            compOn.get = [&P] { return P.compOn.load(); }; compOn.set = [&P](bool v) { P.compOn = v; };
+        } else {
+            cThr.setup("LIMIAR", -48, 0, -12, [&P] { return P.mCompThresholdDb.load(); }, [&P](float v) { P.mCompThresholdDb = v; }, [](float v) { return dbText(v, 0); });
+            cRatio.setup("TAXA", 1, 20, 2, [&P] { return P.mCompRatio.load(); }, [&P](float v) { P.mCompRatio = v; }, [](float v) { return juce::String(v, 1).replaceCharacter('.', ',') + ":1"; });
+            cAtt.setup("ATAQUE", 1, 100, 10, [&P] { return P.mCompAttackMs.load(); }, [&P](float v) { P.mCompAttackMs = v; }, [](float v) { return juce::String(juce::roundToInt(v)) + " ms"; });
+            cRel.setup(u8("LIBERAÇÃO"), 20, 800, 150, [&P] { return P.mCompReleaseMs.load(); }, [&P](float v) { P.mCompReleaseMs = v; }, [](float v) { return juce::String(juce::roundToInt(v)) + " ms"; });
+            cGain.setup("GANHO", 0, 18, 0, [&P] { return P.mCompMakeupDb.load(); }, [&P](float v) { P.mCompMakeupDb = v; }, [](float v) { return dbText(v); });
+            compOn.get = [&P] { return P.mCompOn.load(); }; compOn.set = [&P](bool v) { P.mCompOn = v; };
+        }
+        for (auto* s : {&eqLo, &eqMid, &eqHi, &cThr, &cRatio, &cAtt, &cRel, &cGain, &revSend, &dlySend, &pitch}) { s->center = (s == &eqLo || s == &eqMid || s == &eqHi || s == &pitch); s->onChange = [this] { host.changed(); }; s->repaint(); }
+        eqOn.onChange = compOn.onChange = [this] { host.changed(); };
+        eqOn.repaint(); compOn.repaint();
+        repaint();
+    }
+    juce::Rectangle<int> stripRect(int i) const { auto c = consoleRect.reduced(8); const int w = c.getWidth() / 8; return {c.getX() + i * w, c.getY(), w, c.getHeight()}; }
+    struct Strip { Slider fader, pan; Button m{"M"}, s{"S"}; Meter meter; };
+    Strip strips[8];
+    std::vector<juce::String> names;
+    std::vector<nexus::PadParams*> pads;
+    bool hx = true;
+    int sel = 2, page = 0;
+    unsigned lastHit[22] = {};
+    float fl[22] = {}, lastGr = 0;
+    juce::Rectangle<int> dispRect, consoleRect, colEq, colComp, colFx;
+    Slider eqLo, eqMid, eqHi, cThr, cRatio, cAtt, cRel, cGain, revSend, dlySend, pitch;
+    Toggle eqOn, compOn;
+    Button pg1{u8("CH 1–8")}, pg2{u8("CH 9–16")};
+};
+
+// ============================================================================ SETUP (áudio, MIDI, LED e cores, sistema)
+struct LedSettings {
+    juce::Colour colour{0xff2fa8ff};
+    int effect = 0;            // 0 fixo, 1 respirar, 2 batida, 3 arco-íris
+    float brightness = 0.9f, speed = 0.5f;
+    juce::File file;
+    void load(const juce::File& f) {
+        file = f;
+        if (auto x = juce::XmlDocument::parse(f)) {
+            colour = juce::Colour::fromString(x->getStringAttribute("cor", "ff2fa8ff"));
+            effect = x->getIntAttribute("efeito", 0); brightness = static_cast<float>(x->getDoubleAttribute("brilho", 0.9)); speed = static_cast<float>(x->getDoubleAttribute("velocidade", 0.5));
+        }
+    }
+    void save() const {
+        juce::XmlElement x("LED"); x.setAttribute("cor", colour.toString()); x.setAttribute("efeito", effect);
+        x.setAttribute("brilho", brightness); x.setAttribute("velocidade", speed);
+        file.getParentDirectory().createDirectory(); x.writeTo(file);
+    }
+};
+
+class SetupScreen : public Screen, private juce::MidiInputCallback, private juce::Thread {
+public:
+    SetupScreen(Host& h, LedSettings& l) : Screen(h), juce::Thread("MIDI out"), leds(l),
+        selector(h.dm, 0, nexus::kMaxInputs, 0, nexus::kMaxOutputs, false, false, false, false) {
+        const juce::String names[4] = {u8("ÁUDIO"), u8("MAP · MIDI"), "LED E CORES", "SISTEMA"};
+        for (int i = 0; i < 4; ++i) { tabs[i].setButtonText(names[i]); tabs[i].style = Button::Tab; tabs[i].fontSize = 15.0f; tabs[i].onClick = [this, i] { show(i); }; addAndMakeVisible(tabs[i]); }
+        // --- áudio
+        addChildComponent(selector);
+        for (int k = 0; k < 3; ++k) {
+            for (auto* b : {&chPrev[k], &chNext[k]}) { b->fontSize = 18.0f; addChildComponent(b); }
+            chPrev[k].onClick = [this, k] { stepIn(k, -1); }; chNext[k].onClick = [this, k] { stepIn(k, +1); };
+        }
+        for (int k = 0; k < 2; ++k) { for (auto* b : {&ohPrev[k], &ohNext[k]}) { b->fontSize = 18.0f; addChildComponent(b); }
+            ohPrev[k].onClick = [this, k] { auto& a = k == 0 ? e.params.ohInputL : e.params.ohInputR; a = (a.load() + nexus::kMaxInputs - 1) % nexus::kMaxInputs; host.changed(); repaint(); };
+            ohNext[k].onClick = [this, k] { auto& a = k == 0 ? e.params.ohInputL : e.params.ohInputR; a = (a.load() + 1) % nexus::kMaxInputs; host.changed(); repaint(); }; }
+        // --- MIDI
+        for (auto* c : std::initializer_list<juce::Component*>{&midiIn, &midiOut, &midiOn, &midiCh, &midiRescan, &mapView}) addChildComponent(c);
+        midiOn.get = [this] { return e.params.midiOutOn.load(); }; midiOn.set = [this](bool v) { e.params.midiOutOn = v; }; midiOn.onChange = [this] { host.changed(); };
+        for (int c = 1; c <= 16; ++c) midiCh.addItem("Canal " + juce::String(c), c);
+        midiCh.onChange = [this] { e.params.midiOutChannel = midiCh.getSelectedId(); host.changed(); };
+        midiIn.onChange = [this] { openInput(); saveMidi(); }; midiOut.onChange = [this] { openOutput(); saveMidi(); };
+        midiRescan.onClick = [this] { fillDevices(); };
+        mapView.setViewedComponent(&map, false); mapView.setScrollBarsShown(true, false);
+        map.owner = this;
+        // --- LED
+        static const juce::uint32 cores[8] = {0xff2fa8ff, 0xff22e6f0, 0xff8dff3a, 0xffffb020, 0xffff3b4e, 0xffff4fc3, 0xff9b5cff, 0xfff2f5ff};
+        for (int i = 0; i < 8; ++i) { sw[i].colour = juce::Colour(cores[i]); sw[i].owner = this; addChildComponent(sw[i]); }
+        const juce::String ef[4] = {"FIXO", "RESPIRAR", "BATIDA", u8("ARCO-ÍRIS")};
+        for (int i = 0; i < 4; ++i) { fx[i].setButtonText(ef[i]); fx[i].style = Button::Tab; fx[i].onClick = [this, i] { leds.effect = i; leds.save(); refresh(); }; addChildComponent(fx[i]); }
+        bright.setup("BRILHO", 0.1f, 1, 0.9f, [this] { return leds.brightness; }, [this](float v) { leds.brightness = v; }, pct);
+        speed.setup("VELOCIDADE", 0, 1, 0.5f, [this] { return leds.speed; }, [this](float v) { leds.speed = v; }, [](float v) { return v < 0.34f ? juce::String("Lenta") : (v < 0.67f ? u8("Média") : u8("Rápida")); });
+        bright.onChange = speed.onChange = [this] { leds.save(); };
+        addChildComponent(bright); addChildComponent(speed);
+        // --- sistema
+        for (auto* b : {&updBtn, &importBtn, &folderBtn}) addChildComponent(b);
+        updBtn.style = Button::Outline;
+        updBtn.onClick = [this] { if (host.upd.getState() == UpdateChecker::Available) juce::URL(host.upd.downloadPage()).launchInDefaultBrowser(); else host.upd.check(); };
+        importBtn.onClick = [this] { host.importSounds(); };
+        folderBtn.onClick = [this] { auto d = host.dataDir.getChildFile("Sons"); d.createDirectory(); d.startAsProcess(); };
+
+        loadMidi(); fillDevices(); startThread();
+        show(0);
+    }
+    ~SetupScreen() override {
+        signalThreadShouldExit(); stopThread(500);
+        if (input) { input->stop(); input.reset(); }
+        output.reset();
+    }
+    std::function<void()> onLedChanged;
+    void show(int t) {
+        tab = t;
+        for (int i = 0; i < 4; ++i) { tabs[i].active = i == t; tabs[i].repaint(); }
+        selector.setVisible(t == 0);
+        for (int k = 0; k < 3; ++k) { chPrev[k].setVisible(t == 0); chNext[k].setVisible(t == 0); }
+        for (int k = 0; k < 2; ++k) { ohPrev[k].setVisible(t == 0); ohNext[k].setVisible(t == 0); }
+        for (auto* c : std::initializer_list<juce::Component*>{&midiIn, &midiOut, &midiOn, &midiCh, &midiRescan, &mapView}) c->setVisible(t == 1);
+        for (auto& s : sw) s.setVisible(t == 2);
+        for (auto& f : fx) f.setVisible(t == 2);
+        bright.setVisible(t == 2); speed.setVisible(t == 2);
+        for (auto* b : {&updBtn, &importBtn, &folderBtn}) b->setVisible(t == 3);
+        refresh();
+    }
+    void refresh() override {
+        for (int i = 0; i < 4; ++i) { fx[i].active = leds.effect == i; fx[i].repaint(); }
+        for (auto& s : sw) s.repaint();
+        midiCh.setSelectedId(juce::jlimit(1, 16, e.params.midiOutChannel.load()), juce::dontSendNotification);
+        map.refresh();
+        if (onLedChanged) onLedChanged();
+        repaint();
+    }
+    void tick() override {
+        if (learnedFlag) { learnedFlag = false; map.refresh(); host.changed(); }
+        const int st = static_cast<int>(host.upd.getState());
+        if (st != lastUpd) { lastUpd = st; updBtn.setButtonText(updText()); repaint(); }
+        if (tab == 0) repaint(chRect);
+        if (tab == 2) repaint(previewRect);
+    }
+    void paint(juce::Graphics& g) override {
+        auto c = contentRect;
+        if (tab == 0) {
+            box(g, devRect.toFloat());
+            label(g, u8("INTERFACE DE ÁUDIO"), devRect.reduced(18, 12).removeFromTop(22), raj(18.0f), text);
+            const double lat = host.latencyMs();
+            label(g, u8("LATÊNCIA ") + juce::String(lat, 1).replaceCharacter('.', ',') + " ms", devRect.reduced(18, 12).removeFromTop(22), mono(12.0f), accent, juce::Justification::centredRight);
+            box(g, chRect.toFloat());
+            auto r = chRect.reduced(18, 12);
+            label(g, "CANAIS DO MODO HX", r.removeFromTop(22), raj(18.0f), text);
+            const juce::String ttl[3] = {u8("TRIGGER · BUMBO"), "MICROFONE", u8("MIC 2 · ESTÉREO (OPCIONAL)")};
+            const juce::Colour cc[3] = {accent, mic, juce::Colour(0xff8fb8d8)};
+            for (int k = 0; k < 3; ++k) {
+                auto row = chRow(k);
+                label(g, ttl[k], row.removeFromTop(18), raj(14.0f), cc[k]);
+                row.removeFromTop(6);
+                auto f = row.removeFromTop(40).reduced(48, 0);
+                g.setColour(field); g.fillRoundedRectangle(f.toFloat(), 10); g.setColour(cc[k]); g.drawRoundedRectangle(f.toFloat().reduced(0.5f), 10, 1);
+                const int in = inputOf(k);
+                label(g, in < 0 ? u8("NENHUM (MONO + ESTÉREO VIRTUAL)") : "ENTRADA " + juce::String(in + 1), f.reduced(12, 0), mono(13.0f), cc[k]);
+                if (in >= 0) wellBar(g, f.reduced(12, 0).removeFromRight(90).withSizeKeepingCentre(90, 8).toFloat(), levelToFrac(e.status.inputLevel[in].load()), cc[k]);
+            }
+            auto oh = chRow(3);
+            label(g, u8("MÓDULO · OVERHEADS (CHIMBAL E PRATOS)"), oh.removeFromTop(18), raj(14.0f), mic);
+            oh.removeFromTop(6);
+            for (int k = 0; k < 2; ++k) {
+                auto f = oh.removeFromLeft(oh.getWidth() / (2 - k)).reduced(k == 0 ? 0 : 6, 0).withHeight(40).reduced(44, 0);
+                g.setColour(field); g.fillRoundedRectangle(f.toFloat(), 10); g.setColour(mic.withAlpha(0.6f)); g.drawRoundedRectangle(f.toFloat().reduced(0.5f), 10, 1);
+                label(g, (k == 0 ? u8("E · ") : u8("D · ")) + "IN " + juce::String((k == 0 ? e.params.ohInputL : e.params.ohInputR).load() + 1), f, mono(12.5f), mic, juce::Justification::centred);
+            }
+            label(g, u8("No Módulo, cada peça escolhe a entrada dela na tela da bateria (‹ ›)."), chRect.reduced(18, 12).removeFromBottom(18), body(12.0f), dim);
+        } else if (tab == 1) {
+            box(g, c.toFloat());
+            auto r = c.reduced(18, 12);
+            label(g, "MIDI", r.removeFromTop(22), raj(18.0f), text);
+            label(g, "ENTRADA", midiIn.getBounds().translated(0, -18).withHeight(16), raj(13.0f), muted);
+            label(g, u8("SAÍDA"), midiOut.getBounds().translated(0, -18).withHeight(16), raj(13.0f), muted);
+            label(g, "ENVIAR BATIDAS", midiOn.getBounds().translated(-130, 0).withWidth(124), raj(13.0f), muted, juce::Justification::centredRight);
+            label(g, u8("MAP · NOTA DE CADA PEÇA"), mapView.getBounds().translated(0, -22).withHeight(18), raj(14.0f), text);
+        } else if (tab == 2) {
+            box(g, ledRect.toFloat());
+            auto r = ledRect.reduced(20, 14);
+            label(g, "FITA DE LED", r.removeFromTop(22), raj(18.0f), text);
+            label(g, "Luzes da moldura e cor da tela", r.removeFromTop(22).withTrimmedTop(0), body(12.0f), dim);
+            label(g, "EFEITO", fx[0].getBounds().translated(0, -20).withHeight(16), raj(13.5f), text);
+            g.setColour(leds.colour.withAlpha(leds.brightness)); g.fillRoundedRectangle(previewRect.toFloat(), 7);
+            box(g, infoRect.toFloat());
+            auto ir = infoRect.reduced(20, 14);
+            label(g, "CORES DA TELA", ir.removeFromTop(22), raj(18.0f), text); ir.removeFromTop(10);
+            g.setColour(muted); g.setFont(body(13.0f));
+            g.drawFittedText(u8("A tela acompanha a cor da fita de LED: botões, medidores e destaques mudam juntos.\n\nNo efeito Batida, a fita pisca a cada toque (bumbo, caixa…)."), ir, juce::Justification::topLeft, 8);
+        } else {
+            box(g, c.toFloat());
+            auto r = c.reduced(20, 14);
+            label(g, "SISTEMA", r.removeFromTop(22), raj(18.0f), text); r.removeFromTop(14);
+            auto row = [&](const juce::String& a, const juce::String& b, juce::Colour bc) {
+                auto rr = r.removeFromTop(40).withWidth(juce::jmin(560, r.getWidth()));
+                g.setColour(field); g.fillRoundedRectangle(rr.toFloat(), 9); g.setColour(juce::Colour(0xff22262a)); g.drawRoundedRectangle(rr.toFloat(), 9, 1);
+                label(g, a, rr.reduced(12, 0), body(13.0f), muted); label(g, b, rr.reduced(12, 0), mono(12.5f), bc, juce::Justification::centredRight);
+                r.removeFromTop(8);
+            };
+            row(u8("Versão"), u8("Nexus MDK1 · ") + JUCE_APPLICATION_VERSION_STRING, text);
+            row(u8("Atualizações"), updText(), host.upd.getState() == UpdateChecker::Available ? accent : text);
+            row("Sons instalados", juce::String(e.soundBank().size()), text);
+        }
+    }
+    void resized() override {
+        auto r = getLocalBounds();
+        auto t = r.removeFromTop(46); r.removeFromTop(10);
+        const int w = (t.getWidth() - 18) / 4;
+        for (int i = 0; i < 4; ++i) tabs[i].setBounds(t.getX() + i * (w + 6), t.getY(), w, 46);
+        contentRect = r;
+        // áudio
+        devRect = r.withWidth(r.getWidth() * 55 / 100); chRect = r.withTrimmedLeft(devRect.getWidth() + 10);
+        selector.setBounds(devRect.reduced(14, 10).withTrimmedTop(32));
+        for (int k = 0; k < 3; ++k) { auto row = chRow(k); row.removeFromTop(24); auto f = row.removeFromTop(40); chPrev[k].setBounds(f.removeFromLeft(40)); chNext[k].setBounds(f.removeFromRight(40)); }
+        { auto oh = chRow(3); oh.removeFromTop(24); oh = oh.removeFromTop(40);
+          for (int k = 0; k < 2; ++k) { auto f = oh.removeFromLeft(oh.getWidth() / (2 - k)).reduced(k == 0 ? 0 : 6, 0); ohPrev[k].setBounds(f.removeFromLeft(40)); ohNext[k].setBounds(f.removeFromRight(40)); } }
+        // MIDI
+        { auto m = r.reduced(18, 12); m.removeFromTop(48);
+          auto row = m.removeFromTop(36);
+          midiIn.setBounds(row.removeFromLeft(320)); row.removeFromLeft(16); midiOut.setBounds(row.removeFromLeft(320)); row.removeFromLeft(16);
+          midiCh.setBounds(row.removeFromLeft(130)); row.removeFromLeft(150); midiOn.setBounds(row.removeFromLeft(48).withSizeKeepingCentre(48, 26)); row.removeFromLeft(16);
+          midiRescan.setBounds(row.removeFromLeft(130));
+          m.removeFromTop(34); mapView.setBounds(m);
+          map.setSize(m.getWidth() - 14, map.heightFor()); }
+        // LED
+        ledRect = r.withWidth(r.getWidth() * 58 / 100); infoRect = r.withTrimmedLeft(ledRect.getWidth() + 10);
+        { auto l = ledRect.reduced(20, 14); l.removeFromTop(52);
+          auto sw1 = l.removeFromTop(54), sw2 = (l.removeFromTop(10), l.removeFromTop(54));
+          const int sw8 = (sw1.getWidth() - 30) / 4;
+          for (int i = 0; i < 8; ++i) sw[i].setBounds((i < 4 ? sw1 : sw2).getX() + (i % 4) * (sw8 + 10), (i < 4 ? sw1 : sw2).getY(), sw8, 54);
+          l.removeFromTop(36); auto fr = l.removeFromTop(46); const int fw = (fr.getWidth() - 24) / 4;
+          for (int i = 0; i < 4; ++i) fx[i].setBounds(fr.getX() + i * (fw + 8), fr.getY(), fw, 46);
+          l.removeFromTop(14); bright.setBounds(l.removeFromTop(46)); l.removeFromTop(10); speed.setBounds(l.removeFromTop(46)); l.removeFromTop(14);
+          previewRect = l.removeFromTop(14); }
+        // sistema
+        { auto s = r.reduced(20, 14); s.removeFromTop(36 + 3 * 48 + 10);
+          auto b = s.removeFromTop(46).withWidth(juce::jmin(560, s.getWidth()));
+          updBtn.setBounds(b); s.removeFromTop(10);
+          auto b2 = s.removeFromTop(46).withWidth(juce::jmin(560, s.getWidth()));
+          importBtn.setBounds(b2.removeFromLeft(b2.getWidth() / 2 - 5)); b2.removeFromLeft(10); folderBtn.setBounds(b2); }
+    }
+    void pickColour(juce::Colour c) { leds.colour = c; leds.save(); refresh(); }
+    LedSettings& leds;
+
+private:
+    juce::Rectangle<int> chRow(int k) const { auto r = chRect.reduced(18, 12); r.removeFromTop(34); return r.withTrimmedTop(k * 92).withHeight(86); }
+    int inputOf(int k) const { return k == 0 ? e.params.eadTrigInput.load() : (k == 1 ? e.params.eadMicInput.load() : e.params.eadMic2Input.load()); }
+    void stepIn(int k, int d) {
+        int nIn = nexus::kMaxInputs;
+        if (auto* dev = host.dm.getCurrentAudioDevice()) nIn = juce::jlimit(1, nexus::kMaxInputs, dev->getActiveInputChannels().countNumberOfSetBits());
+        const int allowNone = k == 2 ? 1 : 0;
+        int v = inputOf(k);
+        for (int i = 0; i < nIn + 2; ++i) {
+            v += d;
+            if (v >= nIn) v = allowNone ? -1 : 0;
+            if (v < (allowNone ? -1 : 0)) v = nIn - 1;
+            if (v == -1) break;
+            bool used = false; for (int o = 0; o < 3; ++o) if (o != k && inputOf(o) == v) used = true;
+            if (!used) break;
+        }
+        (k == 0 ? e.params.eadTrigInput : (k == 1 ? e.params.eadMicInput : e.params.eadMic2Input)) = v;
+        host.changed(); repaint();
+    }
+    juce::String updText() const {
+        switch (host.upd.getState()) {
+            case UpdateChecker::Checking: return u8("Verificando…");
+            case UpdateChecker::UpToDate: return u8("✓ Em dia");
+            case UpdateChecker::Available: return u8("⬇ Nova versão ") + host.upd.latestVersion();
+            case UpdateChecker::Failed: return u8("↻ Verificar atualizações");
+            default: return u8("↻ Verificar atualizações");
+        }
+    }
+    // ---- MIDI (entrada toca as peças, saída envia as batidas)
+    struct MapList : public juce::Component {
+        SetupScreen* owner = nullptr;
+        struct Row { juce::String name; bool zone; int idx; Button minus{"-"}, plus{"+"}, learn{"APRENDER"}; };
+        std::vector<std::unique_ptr<Row>> rows;
+        MapList() {
+            for (int i = 0; i < nexus::kNumPads + nexus::kNumZones; ++i) {
+                auto r = std::make_unique<Row>(); const bool z = i >= nexus::kNumPads; r->zone = z; r->idx = z ? i - nexus::kNumPads : i;
+                r->name = (z ? u8("HX · ") : u8("MÓDULO · ")) + (z ? zoneName(r->idx) : padName(r->idx));
+                for (auto* b : {&r->minus, &r->plus, &r->learn}) { b->fontSize = 13.0f; addAndMakeVisible(b); }
+                auto* rp = r.get();
+                r->minus.onClick = [this, rp] { note(rp) = juce::jlimit(0, 127, note(rp).load() - 1); owner->host.changed(); repaint(); };
+                r->plus.onClick = [this, rp] { note(rp) = juce::jlimit(0, 127, note(rp).load() + 1); owner->host.changed(); repaint(); };
+                r->learn.onClick = [this, rp] { owner->learnRow = owner->learnRow.load() == rp ? nullptr : rp; refresh(); };
+                rows.push_back(std::move(r));
+            }
+        }
+        std::atomic<int>& note(Row* r) { return r->zone ? owner->e.params.midiZoneNote[r->idx] : owner->e.params.midiNote[r->idx]; }
+        int heightFor() const { return ((static_cast<int>(rows.size()) + 1) / 2) * 44; }
+        void refresh() { for (auto& r : rows) { r->learn.active = owner && owner->learnRow.load() == r.get(); r->learn.setButtonText(r->learn.active ? u8("TOQUE…") : "APRENDER"); r->learn.repaint(); } repaint(); }
+        juce::Rectangle<int> cell(int i) const { const int half = (static_cast<int>(rows.size()) + 1) / 2, col = i / half, row = i % half, w = (getWidth() - 12) / 2; return {col * (w + 12), row * 44, w, 38}; }
+        void resized() override {
+            for (size_t i = 0; i < rows.size(); ++i) {
+                auto c = cell(static_cast<int>(i)).reduced(6, 4);
+                rows[i]->learn.setBounds(c.removeFromRight(96)); c.removeFromRight(8);
+                rows[i]->plus.setBounds(c.removeFromRight(30)); c.removeFromRight(70); rows[i]->minus.setBounds(c.removeFromRight(30));
+            }
+        }
+        void paint(juce::Graphics& g) override {
+            static const char* nm[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+            for (size_t i = 0; i < rows.size(); ++i) {
+                auto c = cell(static_cast<int>(i));
+                g.setColour(field); g.fillRoundedRectangle(c.toFloat(), 8); g.setColour(juce::Colour(0xff22262a)); g.drawRoundedRectangle(c.toFloat(), 8, 1);
+                label(g, rows[i]->name, c.reduced(12, 0), raj(14.0f), rows[i]->zone ? mic : text);
+                const int n = note(rows[i].get()).load();
+                auto nb = rows[i]->minus.getBounds().withX(rows[i]->minus.getRight()).withWidth(70);
+                label(g, juce::String(nm[n % 12]) + juce::String(n / 12 - 2) + " (" + juce::String(n) + ")", nb, mono(12.0f), accent, juce::Justification::centred);
+            }
+        }
+    };
+    void handleIncomingMidiMessage(juce::MidiInput*, const juce::MidiMessage& m) override {
+        if (!m.isNoteOn()) return;
+        const int note = m.getNoteNumber();
+        if (auto* lr = learnRow.load()) { map.note(lr) = note; learnRow = nullptr; learnedFlag = true; return; }
+        const int vel = juce::jmax(1, static_cast<int>(m.getFloatVelocity() * 1000.0f));
+        if (isHx(e)) { for (int z = 0; z < nexus::kNumZones; ++z) if (e.params.midiZoneNote[z].load() == note) e.params.manualZone[z] = vel; }
+        else for (int p = 0; p < nexus::kNumPads; ++p) if (e.params.midiNote[p].load() == note) e.params.manualHit[p] = vel;
+    }
+    void run() override {
+        struct Off { double at; int ch, note; };
+        std::vector<Off> offs;
+        while (!threadShouldExit()) {
+            nexus::EngineStatus::HitEvent ev;
+            const bool on = e.params.midiOutOn.load();
+            while (e.status.popHit(ev)) {
+                if (!on) continue;
+                const int note = ev.zone ? e.params.midiZoneNote[ev.idx].load() : e.params.midiNote[ev.idx].load();
+                const int ch = juce::jlimit(1, 16, e.params.midiOutChannel.load());
+                const int vel = juce::jlimit(1, 127, static_cast<int>(ev.vel * 127.0f + 0.5f));
+                const juce::ScopedLock sl(outLock);
+                if (output) { output->sendMessageNow(juce::MidiMessage::noteOn(ch, note, static_cast<juce::uint8>(vel))); offs.push_back({juce::Time::getMillisecondCounterHiRes() + 60.0, ch, note}); }
+            }
+            const double now = juce::Time::getMillisecondCounterHiRes();
+            for (size_t i = 0; i < offs.size();) {
+                if (offs[i].at <= now) { const juce::ScopedLock sl(outLock); if (output) output->sendMessageNow(juce::MidiMessage::noteOff(offs[i].ch, offs[i].note)); offs.erase(offs.begin() + static_cast<long>(i)); }
+                else ++i;
+            }
+            wait(1);
+        }
+    }
+    void fillDevices() {
+        inDevs = juce::MidiInput::getAvailableDevices(); outDevs = juce::MidiOutput::getAvailableDevices();
+        midiIn.clear(juce::dontSendNotification); midiOut.clear(juce::dontSendNotification);
+        midiIn.addItem("(nenhuma)", 1); midiOut.addItem("(nenhuma)", 1);
+        for (int i = 0; i < inDevs.size(); ++i) midiIn.addItem(inDevs[i].name, i + 2);
+        for (int i = 0; i < outDevs.size(); ++i) midiOut.addItem(outDevs[i].name, i + 2);
+        int si = 1, so = 1;
+        for (int i = 0; i < inDevs.size(); ++i) if (inDevs[i].identifier == savedIn) si = i + 2;
+        for (int i = 0; i < outDevs.size(); ++i) if (outDevs[i].identifier == savedOut) so = i + 2;
+        midiIn.setSelectedId(si, juce::dontSendNotification); midiOut.setSelectedId(so, juce::dontSendNotification);
+        openInput(); openOutput();
+    }
+    void openInput() {
+        if (input) { input->stop(); input.reset(); }
+        const int id = midiIn.getSelectedId();
+        if (id >= 2 && id - 2 < inDevs.size()) { input = juce::MidiInput::openDevice(inDevs[id - 2].identifier, this); if (input) input->start(); }
+    }
+    void openOutput() {
+        const juce::ScopedLock sl(outLock); output.reset();
+        const int id = midiOut.getSelectedId();
+        if (id >= 2 && id - 2 < outDevs.size()) output = juce::MidiOutput::openDevice(outDevs[id - 2].identifier);
+    }
+    void saveMidi() {
+        juce::XmlElement x("MidiSettings");
+        const int i = midiIn.getSelectedId(), o = midiOut.getSelectedId();
+        x.setAttribute("in", i >= 2 && i - 2 < inDevs.size() ? inDevs[i - 2].identifier : juce::String());
+        x.setAttribute("out", o >= 2 && o - 2 < outDevs.size() ? outDevs[o - 2].identifier : juce::String());
+        host.dataDir.createDirectory(); x.writeTo(host.dataDir.getChildFile("midi.xml"));
+    }
+    void loadMidi() { if (auto x = juce::XmlDocument::parse(host.dataDir.getChildFile("midi.xml"))) { savedIn = x->getStringAttribute("in"); savedOut = x->getStringAttribute("out"); } }
+
+    struct Swatch : public juce::Component {
+        juce::Colour colour; SetupScreen* owner = nullptr;
+        void paint(juce::Graphics& g) override {
+            auto r = getLocalBounds().toFloat().reduced(1);
+            const bool s = owner && owner->leds.colour == colour;
+            g.setColour(field); g.fillRoundedRectangle(r, 12);
+            if (s) { g.setColour(colour.withAlpha(0.4f)); g.fillRoundedRectangle(r.expanded(1), 12); }
+            g.setColour(s ? juce::Colours::white : edge2); g.drawRoundedRectangle(r, 12, s ? 2.0f : 1.0f);
+            g.setColour(colour); g.fillRoundedRectangle(r.reduced(6), 7);
+        }
+        void mouseUp(const juce::MouseEvent&) override { if (owner) owner->pickColour(colour); }
+    };
+
+    int tab = 0, lastUpd = -1;
+    Button tabs[4];
+    juce::Rectangle<int> contentRect, devRect, chRect, ledRect, infoRect, previewRect;
+    juce::AudioDeviceSelectorComponent selector;
+    Button chPrev[3]{Button{u8("‹")}, Button{u8("‹")}, Button{u8("‹")}}, chNext[3]{Button{u8("›")}, Button{u8("›")}, Button{u8("›")}};
+    Button ohPrev[2]{Button{u8("‹")}, Button{u8("‹")}}, ohNext[2]{Button{u8("›")}, Button{u8("›")}};
+    juce::ComboBox midiIn, midiOut, midiCh;
+    Toggle midiOn;
+    Button midiRescan{"PROCURAR"};
+    juce::Viewport mapView;
+    MapList map;
+    std::atomic<MapList::Row*> learnRow{nullptr};
+    std::atomic<bool> learnedFlag{false};
+    juce::Array<juce::MidiDeviceInfo> inDevs, outDevs;
+    juce::String savedIn, savedOut;
+    std::unique_ptr<juce::MidiInput> input;
+    std::unique_ptr<juce::MidiOutput> output;
+    juce::CriticalSection outLock;
+    Swatch sw[8];
+    Button fx[4];
+    Slider bright, speed;
+    Button updBtn{u8("↻ VERIFICAR ATUALIZAÇÕES")}, importBtn{"IMPORTAR SONS (WAV)"}, folderBtn{"ABRIR PASTA DE SONS"};
+};
+
+// ============================================================================ a tela inteira
+class View : public juce::Component {
+public:
+    enum Page { PHx = 0, PMod, PKits, PMixer, PSetup };
+    View(Host& h) : host(h), e(h.engine), top(h), vol(h), hx(h), mod(h), mixer(h), setup(h, leds) {
+        frame = img(BinaryData::moldura_jpg, BinaryData::moldura_jpgSize);
+        ledMask = img(BinaryData::ledmask_png, BinaryData::ledmask_pngSize);
+        leds.load(h.dataDir.getChildFile("led.xml"));
+        accent = leds.colour;
+        setup.onLedChanged = [this] { accent = leds.colour; repaint(); };
+        const juce::String nn[5] = {"MODO HX", u8("MÓDULO"), "KITS", "MIXER", "SETUP"};
+        for (int i = 0; i < 5; ++i) { nav[i].setButtonText(nn[i]); nav[i].idx = i; nav[i].owner = this; nav[i].onClick = [this, i] { go(i); }; addAndMakeVisible(nav[i]); }
+        for (auto* c : std::initializer_list<juce::Component*>{&top, &vol, &hx, &mod, &mixer, &setup, &master, &blend, &mics}) addChildComponent(c);
+        top.setVisible(true); master.setVisible(true); blend.setVisible(true); mics.setVisible(true);
+        top.status = [this] {
+            if (isHx(e)) return "TRIGGER IN " + juce::String(e.params.eadTrigInput.load() + 1) + u8(" · MIC IN ") + juce::String(e.params.eadMicInput.load() + 1)
+                              + (e.params.eadMic2Input.load() >= 0 ? " + " + juce::String(e.params.eadMic2Input.load() + 1) : juce::String());
+            return juce::String(e.params.ohEnabled.load() ? u8("TRIGGERS 1–7 · OVERHEADS") : "16 CANAIS") + u8(" · ") + juce::String(inputs) + " ENTRADAS";
+        };
+        master.vertical = true;
+        master.setup("MASTER", 0, 1.2f, 0.9f, [this] { return e.params.master.load(); }, [this](float v) { e.params.master = v; });
+        blend.setup("", 0, 1, 0.5f, [this] { return e.params.blend.load(); }, [this](float v) { e.params.blend = v; });
+        mics.setup("", 0, 1.5f, 0.8f, [this] { return e.params.acousticLevel.load(); }, [this](float v) { e.params.acousticLevel = v; });
+        blend.showHeader = mics.showHeader = false;
+        for (auto* s : {&master, &blend, &mics}) s->onChange = [this] { host.changed(); repaint(rightRect); };
+        hx.openSetupAudio = mod.openSetupAudio = [this] { go(PSetup); setup.show(0); };
+        mod.onLayoutChanged = [this] { buildVol(); };
+        mode = isHx(e) ? PHx : PMod;
+        go(mode);
+    }
+
+    void go(int p) {
+        if (p == PKits) { host.kitMenu(&nav[PKits]); return; }
+        if (p == PHx || p == PMod) {
+            mode = p;
+            if (p == PHx) { e.params.mode = static_cast<int>(nexus::Mode::Hybrid); e.params.eadKickTrigger = true; }
+            else { e.params.mode = static_cast<int>(nexus::Mode::Module); e.params.activePads = nexus::kNumPads; }
+        }
+        page = p;
+        hx.setVisible(p == PHx); mod.setVisible(p == PMod); mixer.setVisible(p == PMixer); setup.setVisible(p == PSetup);
+        vol.setVisible(p == PHx || p == PMod);
+        buildVol();
+        refreshAll();
+        resized();
+        for (auto& n : nav) n.repaint();
+        repaint();
+    }
+    void refreshAll() {
+        top.refresh(); vol.refresh();
+        if (hx.isVisible()) hx.refresh();
+        if (mod.isVisible()) mod.refresh();
+        if (mixer.isVisible()) mixer.refresh();
+        if (setup.isVisible()) setup.refresh();
+        repaint();
+    }
+    void setInputs(int n) { if (n != inputs) { inputs = n; top.repaint(); } }
+
+    void tick() {
+        // LEDs (efeitos)
+        unsigned hits = 0; for (int i = 0; i < nexus::kNumPads; ++i) hits += e.status.hitCount[i].load();
+        if (hits != lastHits) { lastHits = hits; beat = 1.0f; }
+        phase += 0.02f + leds.speed * 0.08f;
+        const float old = ledAlpha; const auto oldC = ledColour;
+        float a = leds.brightness; auto c = leds.colour;
+        if (leds.effect == 1) a *= 0.3f + 0.7f * (0.5f + 0.5f * std::sin(phase));
+        else if (leds.effect == 2) { a *= 0.25f + 0.75f * beat; beat *= 0.9f; }
+        else if (leds.effect == 3) c = juce::Colour::fromHSV(std::fmod(phase * 0.05f, 1.0f), 0.85f, 1.0f, 1.0f);
+        ledAlpha = a; ledColour = c;
+        if (std::abs(a - old) > 0.01f || c != oldC) repaintLeds();
+        if (vol.isVisible()) vol.tick();
+        if (hx.isVisible()) hx.tick();
+        if (mod.isVisible()) mod.tick();
+        if (mixer.isVisible()) mixer.tick();
+        if (setup.isVisible()) setup.tick();
+        const bool usb = host.dm.getCurrentAudioDevice() != nullptr;
+        if (usb != lastUsb) { lastUsb = usb; repaint(rightRect); }
+    }
+
+    void paint(juce::Graphics& g) override {
+        g.fillAll(juce::Colours::black);
+        g.drawImageAt(frame, 0, 0);
+        g.setColour(ledColour.withAlpha(juce::jlimit(0.0f, 1.0f, ledAlpha)));
+        g.drawImageAt(ledMask, 0, 0, true);
+        // logo
+        { juce::Path w; const float x0 = 236, y0 = 38;
+          const float hs[7] = {8, 20, 32, 16, 28, 12, 4};
+          for (int i = 0; i < 7; ++i) { const float x = x0 + 4 + static_cast<float>(i) * 8, h = hs[i]; w.addRoundedRectangle(x - 1.5f, y0 + 20 - h / 2, 3, h, 1.5f); }
+          g.setColour(accent); g.fillPath(w);
+          g.setColour(text); g.setFont(raj(34.0f)); g.drawText("NEXUS", 308, 30, 120, 34, juce::Justification::centredLeft);
+          const int nx = 308 + juce::roundToInt(raj(34.0f).getStringWidthFloat("NEXUS ")) + 4;
+          g.setColour(accent); g.drawText("MDK1", nx, 30, 120, 34, juce::Justification::centredLeft);
+          g.setColour(muted); g.setFont(raj(12.5f, 1)); g.drawText("H Y B R I D   D R U M   M O D U L E", 308, 63, 300, 14, juce::Justification::centredLeft);
+          const juce::String m = mode == PHx ? u8("MODO HX · ACÚSTICO + TRIGGER") : u8("MÓDULO · BATERIA ELETRÔNICA");
+          auto pill = juce::Rectangle<float>(560, 40, static_cast<float>(mono(12.5f).getStringWidth(m)) + 40, 28);
+          g.setColour(juce::Colours::black.withAlpha(0.6f)); g.fillRoundedRectangle(pill, 8); g.setColour(accent); g.drawRoundedRectangle(pill, 8, 1);
+          led(g, {pill.getX() + 16, pill.getCentreY()}, 8, accent, true);
+          label(g, m, pill.toNearestInt().withTrimmedLeft(28), mono(12.5f), accent); }
+        label(g, "MODO", {62, 112, 132, 14}, raj(11.0f, 1), dim, juce::Justification::centred);
+        // coluna direita
+        label(g, "MASTER", {1490, 126, 128, 20}, raj(17.0f), text, juce::Justification::centred);
+        label(g, dbText(20.0f * std::log10(juce::jmax(0.0001f, e.params.master.load()))), {1490, 400, 128, 16}, mono(12.0f), juce::Colour(0xffc9ced4), juce::Justification::centred);
+        label(g, u8("ACÚST."), {1490, 426, 64, 14}, raj(12.0f), text); label(g, "KIT", {1554, 426, 64, 14}, raj(12.0f), text, juce::Justification::centredRight);
+        label(g, "MICS", {1490, 478, 64, 14}, raj(12.0f), text); label(g, pct(e.params.acousticLevel.load()), {1554, 478, 64, 14}, mono(10.5f), muted, juce::Justification::centredRight);
+        { auto r = juce::Rectangle<float>(1490, 542, 128, 96);
+          g.setColour(juce::Colours::black.withAlpha(0.55f)); g.fillRoundedRectangle(r, 10);
+          auto* dev = host.dm.getCurrentAudioDevice();
+          const juce::String sr = dev ? juce::String(juce::roundToInt(dev->getCurrentSampleRate() / 1000.0)) + "k" : "OFF";
+          const bool midiOn = e.params.midiOutOn.load();
+          auto rowL = [&](int i, const juce::String& n, bool on, juce::Colour c, const juce::String& v) {
+              const float y = r.getY() + 18 + static_cast<float>(i) * 28;
+              led(g, {r.getX() + 16, y}, 11, c, on);
+              label(g, n, juce::Rectangle<float>(r.getX() + 28, y - 8, 60, 16).toNearestInt(), raj(13.5f), on ? text : dim);
+              label(g, v, juce::Rectangle<float>(r.getX() + 60, y - 8, 58, 16).toNearestInt(), mono(10.5f), on ? c : faint, juce::Justification::centredRight); };
+          rowL(0, "USB", dev != nullptr, accent, dev ? "ON" : "OFF");
+          rowL(1, u8("ÁUDIO"), dev != nullptr, juce::Colour(0xff2fe36a), sr);
+          rowL(2, "MIDI", midiOn, accent, midiOn ? "ON" : "OFF"); }
+    }
+    void resized() override {
+        for (int i = 0; i < 5; ++i) nav[i].setBounds(62, 132 + i * 57 + (i >= 2 ? 22 : 0), 132, 48);
+        screen = {234, 132, 1204, 672};
+        auto s = screen;
+        top.setBounds(s.removeFromTop(48)); s.removeFromTop(10);
+        if (vol.isVisible()) { vol.setBounds(s.removeFromBottom(118)); s.removeFromBottom(10); }
+        for (auto* c : std::initializer_list<juce::Component*>{&hx, &mod, &mixer, &setup}) c->setBounds(s);
+        rightRect = {1486, 120, 136, 530};
+        master.setBounds(1522, 150, 64, 250);
+        blend.setBounds(1490, 440, 128, 30);
+        mics.setBounds(1490, 492, 128, 30);
+    }
+    int currentMode() const { return mode; }
+
+private:
+    struct NavBtn : public juce::Button {
+        int idx = 0; View* owner = nullptr;
+        NavBtn() : juce::Button("") {}
+        void paintButton(juce::Graphics& g, bool over, bool) override {
+            const bool active = owner->page == idx, modeOn = (idx == PHx || idx == PMod) && owner->mode == idx;
+            auto r = getLocalBounds().toFloat().reduced(0.5f);
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff25282d), 0, r.getY(), juce::Colour(0xff16181b), 0, r.getBottom(), false));
+            g.fillRoundedRectangle(r, 10);
+            if (active) { g.setColour(accent.withAlpha(0.22f)); g.fillRoundedRectangle(r, 10); }
+            else if (over) { g.setColour(juce::Colours::white.withAlpha(0.04f)); g.fillRoundedRectangle(r, 10); }
+            g.setColour(active ? accent : (modeOn ? accent.withAlpha(0.5f) : edge2)); g.drawRoundedRectangle(r, 10, active ? 1.6f : 1.0f);
+            label(g, getButtonText(), getLocalBounds().reduced(14, 0), raj(15.0f), active || modeOn ? accent : mdk::text);
+            if (idx < 2) led(g, {r.getRight() - 14, r.getCentreY()}, 8, accent, modeOn);
+        }
+    };
+    void buildVol() {
+        std::vector<VolBar::Cell> c;
+        auto& P = e.params;
+        auto zoneCell = [&](const char* n, int z) {
+            auto* p = &P.zone[z];
+            c.push_back({n, [p] { return p->level.load(); }, [p](float v) { p->level = v; }, [this, z] { return hitFlash(z); },
+                         [p] { return p->mute.load(); }, [p] { return p->solo.load(); }, [p](bool v) { p->mute = v; }, [p](bool v) { p->solo = v; }, 1.5f});
+        };
+        auto groupCell = [&](const char* n, std::vector<int> pads) {
+            c.push_back({n, [&P, pads] { return P.pad[pads[0]].level.load(); }, [&P, pads](float v) { for (int p : pads) P.pad[p].level = v; },
+                         [this, pads] { float m = 0; for (int p : pads) m = juce::jmax(m, hitFlash(p)); return m; },
+                         [&P, pads] { return P.pad[pads[0]].mute.load(); }, [&P, pads] { return P.pad[pads[0]].solo.load(); },
+                         [&P, pads](bool v) { for (int p : pads) P.pad[p].mute = v; }, [&P, pads](bool v) { for (int p : pads) P.pad[p].solo = v; }, 1.5f});
+        };
+        if (mode == PHx) {
+            zoneCell("BUMBO", 0); zoneCell("CAIXA", 1); zoneCell("TOM 1", 3); zoneCell("TOM 2", 4); zoneCell("CHIMBAL", 2); zoneCell("PRATO", 5);
+            c.push_back({u8("ACÚSTICO"), [&P] { return P.acousticLevel.load(); }, [&P](float v) { P.acousticLevel = v; },
+                         [this] { return levelToFrac(e.status.inputLevel[juce::jlimit(0, 15, e.params.eadMicInput.load())].load()); }, {}, {}, {}, {}, 1.5f});
+            c.push_back({"KIT", [&P] { return P.electronicLevel.load(); }, [&P](float v) { P.electronicLevel = v; }, [this] { return levelToFrac(e.status.outputLevel.load()); }, {}, {}, {}, {}, 1.5f});
+        } else {
+            groupCell("BUMBO", {0}); groupCell("CAIXA", {1}); groupCell("TONS", {2, 3, 4}); groupCell("SURDOS", {5, 6});
+            if (P.ohEnabled.load()) {
+                c.push_back({"OVERHEAD", [&P] { return P.ohLevel.load(); }, [&P](float v) { P.ohLevel = v; },
+                             [this] { return levelToFrac(e.status.inputLevel[juce::jlimit(0, 15, e.params.ohInputL.load())].load()); }, {}, {}, {}, {}, 1.5f});
+            } else { groupCell("CHIMBAL", {7}); groupCell("PRATOS", {8, 9, 10, 11, 12, 13, 14, 15}); }
+            c.push_back({"KIT", [&P] { return P.electronicLevel.load(); }, [&P](float v) { P.electronicLevel = v; }, [this] { return levelToFrac(e.status.outputLevel.load()); }, {}, {}, {}, {}, 1.5f});
+            c.push_back({"GERAL", [&P] { return P.master.load(); }, [&P](float v) { P.master = v; }, [this] { return levelToFrac(e.status.outputLevel.load()); }, {}, {}, {}, {}, 1.2f});
+        }
+        vol.setCells(std::move(c));
+    }
+    float hitFlash(int k) {
+        k = juce::jlimit(0, nexus::kNumPads - 1, k);
+        const unsigned hc = e.status.hitCount[k].load();
+        if (hc != volHit[k]) { volHit[k] = hc; volFl[k] = e.status.lastVelocity[k].load(); }
+        else volFl[k] *= 0.9f;
+        return volFl[k];
+    }
+    void repaintLeds() {
+        repaint(0, 0, kW, 112); repaint(0, 822, kW, kH - 822);
+        repaint(0, 112, 62, 710); repaint(1600, 112, kW - 1600, 710);
+    }
+
+    Host& host;
+    nexus::Engine& e;
+    LedSettings leds;
+    juce::Image frame, ledMask;
+    NavBtn nav[5];
+    TopBar top;
+    VolBar vol;
+    HxScreen hx;
+    ModScreen mod;
+    MixerScreen mixer;
+    SetupScreen setup;
+    Slider master, blend, mics;
+    juce::Rectangle<int> screen, rightRect;
+    int page = PHx, mode = PHx, inputs = 2;
+    unsigned lastHits = 0, volHit[nexus::kNumPads] = {};
+    float volFl[nexus::kNumPads] = {}, phase = 0, beat = 0, ledAlpha = 0.9f;
+    juce::Colour ledColour{0xff2fa8ff};
+    bool lastUsb = false;
+};
+
+} // namespace mdk

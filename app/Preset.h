@@ -31,12 +31,12 @@ inline std::vector<ParamEntry> makeParamTable(nexus::EngineParams& p) {
         for (int b = 0; b < nexus::kBands; ++b) F("prof" + juce::String(z) + "_" + juce::String(b), p.profile[z][b]);
     F("blend", p.blend); B("antiFeedback", p.antiFeedback);
     B("eadKickTrig", p.eadKickTrigger); I("eadTrigIn", p.eadTrigInput); B("eadMicDetect", p.eadMicDetect);
-    I("eadMicIn", p.eadMicInput); I("eadMic2In", p.eadMic2Input); I("micType", p.micType); F("micGain", p.micGainDb); B("virtualStereo", p.virtualStereo);
+    I("eadMicIn", p.eadMicInput); I("eadMic2In", p.eadMic2Input); I("micType", p.micType); F("micGain", p.micGainDb); B("virtualStereo", p.virtualStereo); B("ohOn", p.ohEnabled); I("ohInL", p.ohInputL); I("ohInR", p.ohInputR); F("ohLevel", p.ohLevel);
     F("mEqLow", p.mEqLowDb); F("mEqMid", p.mEqMidDb); F("mEqHigh", p.mEqHighDb); B("mEqOn", p.mEqOn);
     F("mCompThr", p.mCompThresholdDb); F("mCompRatio", p.mCompRatio); F("mCompAtt", p.mCompAttackMs);
     F("mCompRel", p.mCompReleaseMs); F("mCompMakeup", p.mCompMakeupDb); B("mCompOn", p.mCompOn);
     F("delayMs", p.delayMs); F("delayFb", p.delayFeedback); F("delayMix", p.delayMix);
-    for (int n = 0; n < 8; ++n) I("midiNote" + juce::String(n), p.midiNote[n]);
+    for (int n = 0; n < nexus::kNumPads; ++n) I("midiNote" + juce::String(n), p.midiNote[n]);
     for (int n = 0; n < 6; ++n) I("midiZoneNote" + juce::String(n), p.midiZoneNote[n]);
     B("midiOut", p.midiOutOn); I("midiOutCh", p.midiOutChannel);
     F("bleed", p.bleedReject); F("master", p.master);

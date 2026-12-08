@@ -1,6 +1,12 @@
-# Nexus Drum Trigger
+# Nexus Drum Trigger · visual Nexus MDK1
 
-App de bateria eletrônica para uso ao vivo (Nexus Works Digital): 2 microfones viram gatilhos de bateria.
+App de bateria para uso ao vivo (Nexus Works Digital). A partir da versão 0.5.0 a interface é o **Nexus MDK1**:
+moldura de módulo com fita de LED (cor e efeito no Setup), feita para mouse e toque (sliders e chaves, sem botões giratórios).
+
+- **Modo HX** (acústico + trigger): trigger no bumbo + microfone (condensador ou dinâmico), estéreo virtual, bypass, som por peça.
+- **Módulo** (bateria eletrônica): 16 canais, uma peça por entrada, chimbal e pratos por pads ou por overheads.
+- **Mixer**: mesa analógica com display de EQ, compressor e efeitos do canal escolhido (segue o modo ativo).
+- **Setup**: áudio (interface e entradas), MAP · MIDI, LED e cores, sistema (atualizações e sons).
 
 ## Abas
 - **Trigger** (2 canais) – Entrada 1 e 2 disparam 2 pads. Cada pad escolhe a saída: mix estéreo, somente L ou somente R (para separar na mesa).
@@ -58,3 +64,9 @@ Sem placa de som/ASIO SDK o JUCE usa WASAPI no Windows; para ASIO defina `JUCE_A
 - **Atualizações**: botão no topo (ao lado da engrenagem) que consulta o GitHub. Com versão nova, ele acende e abre a página de download. O app também verifica sozinho ao abrir.
 - **Bypass**: chave que deixa sair só o som acústico do microfone (sem sons do kit e sem efeitos), para comparar ou como emergência no palco.
 - **Estéreo virtual**: com 1 microfone, o som acústico sai em estéreo (médios e agudos espalhados, grave no centro; somando E+D volta o original). A **Largura** controla a abertura.
+
+## v0.5.0 · Nexus MDK1
+- Interface nova inteira (Modo HX, Módulo, Mixer e Setup), escalável para qualquer tamanho de tela.
+- Módulo com 16 canais e modo Overhead (chimbal e pratos pelo som real de 2 microfones).
+- Fita de LED com 8 cores e efeitos (fixo, respirar, batida, arco-íris); a tela acompanha a cor.
+- Fonte Rajdhani (SIL Open Font License, veja `assets/ui/OFL-Rajdhani.txt`).

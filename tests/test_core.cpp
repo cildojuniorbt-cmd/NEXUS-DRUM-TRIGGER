@@ -373,6 +373,17 @@ int main() {
             CHECK(err < 0.02 * en && e->status.hitCount[0].load() == 1, "Bypass: sai só o som acústico cru (o trigger continua contando, mas não toca)");
         }
     }
+    { // Módulo com overheads: chimbal e pratos não disparam pads; o som real dos overheads passa
+        Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Module); e.params.activePads = 16; e.params.ohEnabled = true;
+        e.params.reverbWet = 0.0f; e.params.electronicLevel = 0.0f;
+        auto c = silence(10, 48000);
+        addHit(c[0], 4800, 0.6f, 80.0f);                       // bumbo (entrada 1) continua por trigger
+        addHit(c[9], 9600, 0.6f, 3000.0f);                     // entrada 10 = pad 10 (ataque) -> ignorado
+        for (size_t i = 0; i < 48000; ++i) c[7][i] = 0.002f * std::sin(0.05f * static_cast<float>(i));   // overhead E
+        Run r = run(e, c);
+        CHECK(r.hits[0] == 1 && r.hits[9] == 0, "módulo com overhead: tambores por trigger, pratos não disparam pad");
+        CHECK(r.peakL > 0.0015f && r.peakR < 0.0001f, "módulo com overhead: som real do overhead E sai na esquerda");
+    }
     { // mistura acústico <-> kit
         auto peakWith = [&](float blend) {
             Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.blend = blend; e.params.compOn = false;

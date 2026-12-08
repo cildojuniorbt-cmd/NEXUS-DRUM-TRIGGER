@@ -14,12 +14,12 @@ public:
     class MainWindow : public juce::DocumentWindow {
     public:
         explicit MainWindow(const juce::String& name)
-            : DocumentWindow(name, juce::Colour(0xff070a09), DocumentWindow::allButtons) {
+            : DocumentWindow(name, juce::Colours::black, DocumentWindow::allButtons) {
             setUsingNativeTitleBar(true);
             setContentOwned(new MainComponent(), true);
             setResizable(true, true);
-            setResizeLimits(1100, 740, 2600, 1500);
-            centreWithSize(1280, 860);
+            setResizeLimits(800, 450, 3840, 2160);
+            centreWithSize(1440, 811);
             setVisible(true);
         }
         void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }

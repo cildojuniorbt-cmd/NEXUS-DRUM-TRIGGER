@@ -11,10 +11,10 @@
 
 namespace nexus {
 
-constexpr int kNumPads = 8;    // módulo virtual: até 8 pads, cada um ligado a uma entrada da interface
+constexpr int kNumPads = 16;   // módulo (bateria eletrônica): até 16 peças, cada uma ligada a uma entrada da interface
 constexpr int kNumZones = 6;
-constexpr int kChannels = 14;  // canais do mixer interno: 8 pads + 6 peças do EAD   // EAD: bumbo, caixa, chimbal, tom 1, tom 2, prato (reconhecidos pelo espectro)
-constexpr int kMaxInputs = 8;
+constexpr int kChannels = 22;  // canais do mixer interno: 16 peças do módulo + 6 peças do EAD   // EAD: bumbo, caixa, chimbal, tom 1, tom 2, prato (reconhecidos pelo espectro)
+constexpr int kMaxInputs = 16;
 constexpr int kMaxOutputs = 8;
 
 enum class Mode : int { Module = 0, Hybrid = 1 };
@@ -73,13 +73,13 @@ struct EngineParams {
     std::atomic<float> delayMs{320.0f}, delayFeedback{0.35f}, delayMix{0.0f};
 
     // MIDI: nota de cada pad / peça do EAD (padrão General MIDI) e saída MIDI
-    std::atomic<int> midiNote[8] = {{36}, {38}, {42}, {48}, {45}, {41}, {49}, {51}};
+    std::atomic<int> midiNote[kNumPads]{};
     std::atomic<int> midiZoneNote[6] = {{36}, {38}, {42}, {48}, {45}, {49}};
     std::atomic<bool> midiOutOn{false};
     std::atomic<int> midiOutChannel{10};
 
     // Comandos vindos da interface
-    std::atomic<int> manualHit[kNumPads] = {{0}, {0}, {0}, {0}, {0}, {0}, {0}, {0}};  // velocity*1000 (0 = nenhum)
+    std::atomic<int> manualHit[kNumPads]{};  // velocity*1000 (0 = nenhum)
     std::atomic<int> manualZone[kNumZones] = {{0}, {0}, {0}, {0}, {0}, {0}};
     std::atomic<bool> learn{false};          // "Aprender": a próxima batida seleciona a peça/entrada
     std::atomic<int> calibZone{-1};          // >=0: aprendendo o som dessa peça
@@ -96,20 +96,28 @@ struct EngineParams {
     std::atomic<int> micType{0};             // 0 = condensador, 1 = dinâmico (ganha pré-amplificador +12 dB e brilho)
     std::atomic<float> micGainDb{0.0f};      // ganho extra do microfone (-12..+24 dB)
     std::atomic<bool> virtualStereo{true};   // 1 microfone só: cria estéreo virtual (a Largura passa a funcionar)
-    std::atomic<bool> bypass{false};         // Bypass (EAD/HX): sai só o som acústico cru do microfone, sem sons nem efeitos
+    std::atomic<bool> bypass{false};
+    // Módulo: chimbal e pratos pelos overheads (som real de 2 microfones, sem pads)
+    std::atomic<bool> ohEnabled{false};
+    std::atomic<int> ohInputL{7}, ohInputR{8};   // entradas dos overheads (padrão: 8 e 9)
+    std::atomic<float> ohLevel{1.0f};         // Bypass (EAD/HX): sai só o som acústico cru do microfone, sem sons nem efeitos
     std::atomic<int> previewSound{-1};
 
     EngineParams() {
         for (auto& z : profile) for (auto& v : z) v = 0.0f;
-        // módulo virtual: bumbo, caixa, chimbal, tom 1, tom 2, surdo, prato 1, prato 2
+        // módulo: bumbo, caixa, tom 1-3, surdo 1-2, chimbal, ataque 1-2, splash 1, stack, splash 2, ataque 3, china, condução
         pad[0].setup(0, 0, -30.0f, 40.0f, 1500.0f, 70.0f, 0.0f);
         pad[1].setup(3, 1, -36.0f, 120.0f, 6000.0f, 70.0f, 0.0f);
-        pad[2].setup(8, 2, -36.0f, 3000.0f, 16000.0f, 40.0f, 0.25f);
-        pad[3].setup(10, 3, -36.0f, 60.0f, 4000.0f, 60.0f, -0.2f);
-        pad[4].setup(11, 4, -36.0f, 60.0f, 4000.0f, 60.0f, 0.2f);
-        pad[5].setup(12, 5, -36.0f, 40.0f, 3000.0f, 60.0f, 0.4f);
-        pad[6].setup(13, 6, -36.0f, 2000.0f, 16000.0f, 120.0f, -0.4f);
-        pad[7].setup(15, 7, -36.0f, 2000.0f, 16000.0f, 120.0f, 0.5f);
+        pad[2].setup(10, 2, -36.0f, 60.0f, 4000.0f, 60.0f, -0.3f);
+        pad[3].setup(10, 3, -36.0f, 60.0f, 4000.0f, 60.0f, -0.1f);
+        pad[4].setup(11, 4, -36.0f, 60.0f, 4000.0f, 60.0f, 0.1f);
+        pad[5].setup(12, 5, -36.0f, 40.0f, 3000.0f, 60.0f, 0.35f);
+        pad[6].setup(12, 6, -36.0f, 40.0f, 3000.0f, 60.0f, 0.5f);
+        pad[7].setup(8, 7, -36.0f, 3000.0f, 16000.0f, 40.0f, -0.35f);
+        const float cymPan[8] = {-0.45f, -0.6f, -0.2f, 0.0f, 0.2f, 0.4f, 0.65f, 0.5f};
+        for (int i = 8; i < kNumPads; ++i) pad[i].setup(i == 15 ? 15 : 13, i, -36.0f, 2000.0f, 16000.0f, 120.0f, cymPan[i - 8]);
+        static const int gm[kNumPads] = {36, 38, 50, 48, 47, 43, 41, 42, 49, 57, 55, 53, 55, 52, 52, 51};
+        for (int i = 0; i < kNumPads; ++i) midiNote[i] = gm[i];
         // EAD: faixas de frequência do par estéreo
         zone[0].setup(0, 0, -30.0f, 30.0f, 150.0f, 70.0f, 0.0f);      // bumbo = graves
         zone[1].setup(3, 0, -32.0f, 800.0f, 4000.0f, 70.0f, 0.0f);    // caixa = médios
@@ -122,9 +130,9 @@ struct EngineParams {
 
 // Medidores e eventos para a interface.
 struct EngineStatus {
-    std::atomic<float> inputLevel[kMaxInputs] = {{0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}};
-    std::atomic<float> lastVelocity[kNumPads] = {{0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}, {0.0f}};
-    std::atomic<unsigned> hitCount[kNumPads] = {{0u}, {0u}, {0u}, {0u}, {0u}, {0u}, {0u}, {0u}};
+    std::atomic<float> inputLevel[kMaxInputs]{};
+    std::atomic<float> lastVelocity[kNumPads]{};
+    std::atomic<unsigned> hitCount[kNumPads]{};
     std::atomic<float> outputLevel{0.0f};
     std::atomic<float> gainReductionDb{0.0f};
     std::atomic<int> calibCount{0};      // batidas capturadas na calibração em andamento
@@ -194,6 +202,9 @@ public:
         const bool monoMic = micB == micA;
         const bool vStereo = hybrid && monoMic && params.virtualStereo.load();
         const bool bypassOn = hybrid && params.bypass.load();
+        const bool ohModule = !hybrid && params.ohEnabled.load();
+        const int ohL = std::min(kMaxInputs - 1, std::max(0, params.ohInputL.load())), ohR = std::min(kMaxInputs - 1, std::max(0, params.ohInputR.load()));
+        const float ohLvl = params.ohLevel.load() * (ohL < nIn ? 1.0f : 0.0f);
         if (hybrid) { const int mt = params.micType.load(); const float mg = params.micGainDb.load(); micVoice[0].configure(mt, mg); micVoice[1].configure(mt, mg); }
 
         const int active = std::min(kNumPads, std::max(1, params.activePads.load()));
@@ -261,7 +272,7 @@ public:
         const int pv = params.previewSound.exchange(-1);
         if (pv >= 0) startVoice(pv, 0.9f, 1.0f, 0.0f);
 
-        float inPeak[kMaxInputs] = {0, 0, 0, 0, 0, 0, 0, 0};
+        float inPeak[kMaxInputs] = {};
         float gr = 0.0f;
         for (int i = 0; i < n; ++i) {
             float x[kMaxInputs];
@@ -299,7 +310,9 @@ public:
                 if (sdet.process(m, sh)) onSpectral(sh);
             } else {
                 // Módulo virtual: cada pad escuta a sua entrada (com rejeição de vazamento entre os microfones)
+                const bool ohOn = params.ohEnabled.load(std::memory_order_relaxed);
                 for (int p = 0; p < active; ++p) {
+                    if (ohOn && p >= 7) continue;   // chimbal e pratos vêm dos overheads
                     float others = 0.0f;
                     if (bleed > 0.0f) for (int q = 0; q < active; ++q) if (q != p) others = std::max(others, det[q].recentLevel());
                     const TriggerEvent ev = det[p].process(x[chan[p]], others * bleed * 0.5f);
@@ -334,6 +347,9 @@ public:
                 }
                 eq.process(aL, aR);
                 if (compOn) { comp.process(aL, aR); gr = comp.gainReductionDb(); }
+            }
+            else if (ohModule) { // módulo com overheads: som real do chimbal e pratos (par estéreo)
+                aL = x[ohL] * ohLvl; aR = x[ohR] * ohLvl;
             }
 
             float L = aL + eL, R = aR + eR;

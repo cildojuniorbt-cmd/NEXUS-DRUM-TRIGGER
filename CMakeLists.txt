@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(NexusDrumTrigger VERSION 0.4.4 LANGUAGES C CXX)
+project(NexusDrumTrigger VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,7 +27,9 @@ if(NEXUS_BUILD_APP)
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "O Nexus Drum Trigger usa a entrada de audio para ler os microfones e triggers da bateria.")
 
-  juce_add_binary_data(NexusAssets SOURCES assets/kit.png)
+  juce_add_binary_data(NexusAssets SOURCES
+    assets/ui/moldura.jpg assets/ui/ledmask.png assets/ui/bateriahx.png assets/ui/bateriamodulo.jpg
+    assets/ui/rajbold.ttf assets/ui/rajsemi.ttf assets/ui/rajmed.ttf)
 
   target_sources(NexusDrumTrigger PRIVATE
     app/Main.cpp

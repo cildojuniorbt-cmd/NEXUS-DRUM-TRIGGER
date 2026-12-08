@@ -6,8 +6,9 @@
 #include "Theme.h"
 #include "Updater.h"
 
-struct PageBase;
+namespace mdk { class View; struct Host; }
 
+// Janela principal: áudio, kits e sons; a interface é o Nexus MDK1 (mdk::View), escalada para a janela.
 class MainComponent : public juce::AudioAppComponent, private juce::Timer {
 public:
     MainComponent();
@@ -21,20 +22,16 @@ public:
     void resized() override;
 
 private:
-    class TriggerPage; class EadPage; class AudioPage; class LookPage; class NavButton;
     void timerCallback() override;
-    void showPage(int index);
     void refreshAll();
     void applyKit(int index);
     int findSound(const std::string& name) const;
     void stepKit(int delta);
-    void showKitMenu();
-    void applyTheme();
+    void showKitMenu(juce::Component* target);
     void saveKit();
     void loadKit();
     juce::File dataDir() const;
     void loadCustomSounds();
-    // sons de fábrica gravados (decodificados uma vez; o banco só guarda referência)
     struct FactorySound { std::string name, cat; int choke = 0; std::shared_ptr<const nexus::Sound::Layers> layers; double rate = 44100.0; };
     std::vector<FactorySound> factory;
     struct KitDef { std::string name, group, kick, snare, hat, tom1, tom2, floor, crash, ride; float eqLow, eqMid, eqHigh, revWet, revRoom, blend; };
@@ -46,7 +43,7 @@ private:
     void importSounds();
     int loadWavInto(const juce::File& f);
     double currentFs = 48000.0;
-    int modulePads = 4;
+    int saveCountdown = 0;
 
     NexusLnF lnf;
     nexus::Engine engine;
@@ -54,18 +51,13 @@ private:
     const float* inPtr[nexus::kMaxInputs] = {};
     std::vector<float> outL, outR;
     std::vector<std::vector<float>> outX;
-
-    std::unique_ptr<PageBase> pages[8];
-    int currentPage = 0, currentKit = -1;
-    std::unique_ptr<NavButton> nav[8];
-    juce::TextButton kitBtn, kitPrev, kitNext, gearBtn, updBtn;
-    UpdateChecker updater;
-    int updShown = -1, updDelay = 90;
-    void refreshUpdateButton();
+    int currentKit = -1;
+    juce::String kitLabel;
     std::shared_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> kitRect, statusRect;
-    double cpu = 0.0, latencyMs = 0.0;
-    juce::String deviceInfo;
+    UpdateChecker updater;
+    int updDelay = 90;
+    std::unique_ptr<mdk::Host> host;
+    std::unique_ptr<mdk::View> view;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };
