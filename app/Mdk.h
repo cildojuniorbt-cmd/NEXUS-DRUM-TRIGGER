@@ -3,6 +3,7 @@
 // Tudo é desenhado num "palco" de 1671 x 941 (o tamanho da moldura) e escalado para a janela.
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <functional>
+#include "AppDefaults.h"
 #include "BinaryData.h"
 
 namespace mdk {

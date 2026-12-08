@@ -3,6 +3,7 @@
 // e compara com a versão deste app. Roda numa thread própria para não travar a tela.
 #include <juce_core/juce_core.h>
 #include <atomic>
+#include "AppDefaults.h"
 
 class UpdateChecker : private juce::Thread {
 public:

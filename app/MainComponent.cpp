@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include "Preset.h"
 #include "MdkView.h"
+#include "AndroidAssets.h"
 
 using namespace juce;
 
@@ -220,6 +221,11 @@ int MainComponent::loadWavInto(const File& f) {
 }
 
 File MainComponent::factoryDir() {
+#if JUCE_ANDROID
+    const auto android = File::getSpecialLocation(File::userApplicationDataDirectory).getChildFile("Nexus Drum Trigger").getChildFile("Sounds");
+    extractAndroidSounds(android);
+    if (android.isDirectory()) return android;
+#endif
     const auto exe = File::getSpecialLocation(File::currentExecutableFile);
     const File cands[] = {
         exe.getParentDirectory().getChildFile("Sounds"),                                   // Windows (instalador) / Linux

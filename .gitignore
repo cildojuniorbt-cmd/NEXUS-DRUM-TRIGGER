@@ -1,2 +1,6 @@
 third_party_JUCE/
 build/
+android/Builds/
+android/JuceLibraryCode/
+android/JUCE
+android/assets/sons.zip

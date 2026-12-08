@@ -48,8 +48,52 @@ jobs:
         with:
           name: mac
           path: NexusDrumTrigger-macOS.dmg
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Dependencias do Projucer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev libcurl4-openssl-dev libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev libxext-dev libxinerama-dev libxrandr-dev libxrender-dev zip
+      - name: JUCE 8.0.4
+        run: git clone -q --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git android/JUCE
+      - uses: actions/cache@v4
+        with:
+          path: projucer-build
+          key: projucer-8.0.4-${{ runner.os }}
+      - name: Compilar o Projucer
+        run: |
+          cmake -S android/JUCE -B projucer-build -DJUCE_BUILD_EXTRAS=ON -DCMAKE_BUILD_TYPE=Release > /dev/null
+          cmake --build projucer-build --target Projucer -j4 > /dev/null
+      - name: Gerar o projeto Android
+        run: |
+          (cd sounds && zip -q -0 -r ../android/assets/sons.zip nexus rusty)
+          xvfb-run -a projucer-build/extras/Projucer/Projucer_artefacts/Release/Projucer --resave android/NexusDrumTrigger.jucer || projucer-build/extras/Projucer/Projucer_artefacts/Release/Projucer --resave android/NexusDrumTrigger.jucer
+          rm -f android/Builds/Android/local.properties
+      - name: Chave de assinatura (debug)
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+      - name: Compilar o APK
+        working-directory: android/Builds/Android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease_Release
+          mkdir -p ../../../dist
+          cp app/build/outputs/apk/release_/release/*.apk ../../../dist/NexusDrumTrigger-Android.apk
+          ls -la ../../../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: dist/NexusDrumTrigger-Android.apk
   release:
-    needs: [windows, macos]
+    needs: [windows, macos, android]
     # publica o que ficou pronto: o Windows sai mesmo se a máquina Mac do GitHub falhar
     if: always() && github.ref == 'refs/heads/main' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
@@ -67,6 +111,7 @@ jobs:
           ls -la dist
           # se o Mac falhou, mantém o DMG anterior
           if [ ! -f dist/NexusDrumTrigger-macOS.dmg ]; then gh release download latest -p NexusDrumTrigger-macOS.dmg -D dist || true; fi
+          if [ ! -f dist/NexusDrumTrigger-Android.apk ]; then gh release download latest -p NexusDrumTrigger-Android.apk -D dist || true; fi
           gh release delete latest -y --cleanup-tag || true
           V=$(grep -m1 -oE 'VERSION [0-9]+\.[0-9]+\.[0-9]+' CMakeLists.txt | cut -d' ' -f2 || true)
-          gh release create latest dist/* --target ${{ github.sha }} --title "Nexus Drum Trigger v${V}" --notes "Windows: baixe e execute NexusDrumTrigger-Setup.exe. Mac: abra o DMG e arraste o app para Aplicativos; na primeira vez, clique com o botao direito no app e escolha Abrir."
+          gh release create latest dist/* --target ${{ github.sha }} --title "Nexus Drum Trigger v${V}" --notes "Windows: baixe e execute NexusDrumTrigger-Setup.exe. Android (tablet): baixe NexusDrumTrigger-Android.apk e instale (permita instalar de fontes desconhecidas). Mac: abra o DMG e arraste o app para Aplicativos; na primeira vez, clique com o botao direito no app e escolha Abrir."

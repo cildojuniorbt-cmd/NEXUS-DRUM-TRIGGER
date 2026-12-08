@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<JUCERPROJECT id="59GEnx" name="Nexus Drum Trigger" projectType="guiapp" version="0.5.0" bundleIdentifier="com.nexusworksdigital.drumtrigger" companyName="Nexus Works Digital" cppLanguageStandard="17" jucerFormatVersion="1" displaySplashScreen="0" defines="JUCE_WEB_BROWSER=0&#10;JUCE_USE_CURL=0&#10;JUCE_CORE_INCLUDE_JNI_HELPERS=1&#10;JUCE_APPLICATION_VERSION_STRING=&quot;0.5.0&quot;">
+  <MAINGROUP id="mE44cg" name="NexusDrumTrigger">
+    <GROUP id="YhJP3g" name="app">
+      <FILE id="tqqRvr" name="Main.cpp" compile="1" resource="0" file="../app/Main.cpp"/>
+      <FILE id="uUwDpw" name="MainComponent.cpp" compile="1" resource="0" file="../app/MainComponent.cpp"/>
+      <FILE id="KEqA8a" name="MainComponent.h" compile="0" resource="0" file="../app/MainComponent.h"/>
+      <FILE id="TQ2CDl" name="Mdk.h" compile="0" resource="0" file="../app/Mdk.h"/>
+      <FILE id="MaWOpO" name="MdkView.h" compile="0" resource="0" file="../app/MdkView.h"/>
+      <FILE id="O0Bb1j" name="Theme.h" compile="0" resource="0" file="../app/Theme.h"/>
+      <FILE id="qtXrEs" name="Preset.h" compile="0" resource="0" file="../app/Preset.h"/>
+      <FILE id="Vm7e4q" name="Updater.h" compile="0" resource="0" file="../app/Updater.h"/>
+      <FILE id="mbA0G7" name="AndroidAssets.h" compile="0" resource="0" file="../app/AndroidAssets.h"/>
+    </GROUP>
+    <GROUP id="XFR4KU" name="core">
+      <FILE id="wmIawd" name="Aec.h" compile="0" resource="0" file="../core/Aec.h"/>
+      <FILE id="nnbsgr" name="Biquad.h" compile="0" resource="0" file="../core/Biquad.h"/>
+      <FILE id="DEInuu" name="Engine.h" compile="0" resource="0" file="../core/Engine.h"/>
+      <FILE id="fg2LDA" name="Fx.h" compile="0" resource="0" file="../core/Fx.h"/>
+      <FILE id="ES8MkF" name="MicTools.h" compile="0" resource="0" file="../core/MicTools.h"/>
+      <FILE id="oD0JRj" name="Sounds.h" compile="0" resource="0" file="../core/Sounds.h"/>
+      <FILE id="QXMBdc" name="Spectral.h" compile="0" resource="0" file="../core/Spectral.h"/>
+      <FILE id="m0jW1O" name="Trigger.h" compile="0" resource="0" file="../core/Trigger.h"/>
+    </GROUP>
+    <GROUP id="e0WglO" name="assets">
+      <FILE id="Q7UTrd" name="moldura.jpg" compile="0" resource="1" file="../assets/ui/moldura.jpg"/>
+      <FILE id="Yx4Ysd" name="ledmask.png" compile="0" resource="1" file="../assets/ui/ledmask.png"/>
+      <FILE id="KwAZNy" name="bateriahx.png" compile="0" resource="1" file="../assets/ui/bateriahx.png"/>
+      <FILE id="WOfHmS" name="bateriamodulo.jpg" compile="0" resource="1" file="../assets/ui/bateriamodulo.jpg"/>
+      <FILE id="ARgLu7" name="rajbold.ttf" compile="0" resource="1" file="../assets/ui/rajbold.ttf"/>
+      <FILE id="buchlz" name="rajsemi.ttf" compile="0" resource="1" file="../assets/ui/rajsemi.ttf"/>
+      <FILE id="xsnPRV" name="rajmed.ttf" compile="0" resource="1" file="../assets/ui/rajmed.ttf"/>
+    </GROUP>
+    <GROUP id="icongrp" name="icon">
+      <FILE id="iconpng" name="icon.png" compile="0" resource="0" file="../assets/icon.png"/>
+    </GROUP>
+  </MAINGROUP>
+  <MODULES>
+    <MODULE id="juce_audio_basics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_devices" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_formats" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_processors" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_audio_utils" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_core" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_data_structures" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_events" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_graphics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_gui_basics" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+    <MODULE id="juce_gui_extra" showAllCode="1" useLocalCopy="0" useGlobalPath="0"/>
+  </MODULES>
+  <JUCEOPTIONS JUCE_USE_ANDROID_OBOE="1" JUCE_WEB_BROWSER="0" JUCE_USE_CURL="0"/>
+  <EXPORTFORMATS>
+    <ANDROIDSTUDIO bigIcon="iconpng" targetFolder="Builds/Android" androidMinimumSDK="24" androidTargetSDK="34" androidScreenOrientation="landscape" microphonePermissionNeeded="1" androidInternetNeeded="1" androidExtraAssetsFolder="assets" androidVersionCode="500" androidTheme="@android:style/Theme.NoTitleBar.Fullscreen" externalLibraries="android" androidKeyStore="${user.home}/.android/debug.keystore" androidKeyStorePass="android" androidKeyAlias="androiddebugkey" androidKeyAliasPass="android">
+      <CONFIGURATIONS>
+        <CONFIGURATION isDebug="1" name="Debug" targetName="NexusDrumTrigger" headerPath="../../.." androidArchitectures="arm64-v8a"/>
+        <CONFIGURATION isDebug="0" name="Release" targetName="NexusDrumTrigger" headerPath="../../.." optimisation="3" androidArchitectures="arm64-v8a armeabi-v7a"/>
+      </CONFIGURATIONS>
+      <MODULEPATHS>
+        <MODULEPATH id="juce_audio_basics" path="JUCE/modules"/>
+        <MODULEPATH id="juce_audio_devices" path="JUCE/modules"/>
+        <MODULEPATH id="juce_audio_formats" path="JUCE/modules"/>
+        <MODULEPATH id="juce_audio_processors" path="JUCE/modules"/>
+        <MODULEPATH id="juce_audio_utils" path="JUCE/modules"/>
+        <MODULEPATH id="juce_core" path="JUCE/modules"/>
+        <MODULEPATH id="juce_data_structures" path="JUCE/modules"/>
+        <MODULEPATH id="juce_events" path="JUCE/modules"/>
+        <MODULEPATH id="juce_graphics" path="JUCE/modules"/>
+        <MODULEPATH id="juce_gui_basics" path="JUCE/modules"/>
+        <MODULEPATH id="juce_gui_extra" path="JUCE/modules"/>
+      </MODULEPATHS>
+    </ANDROIDSTUDIO>
+  </EXPORTFORMATS>
+</JUCERPROJECT>
