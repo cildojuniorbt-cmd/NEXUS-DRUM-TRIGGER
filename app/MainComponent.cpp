@@ -45,6 +45,7 @@ MainComponent::MainComponent() {
     engine.params.bypass = false;   // o app sempre abre com o processamento ligado
     kitLabel = dataDir().getChildFile("kit-atual.txt").loadFileAsString().trim();
 
+    recorder = std::make_unique<mdk::Recorder>(engine);
     host = std::make_unique<mdk::Host>(mdk::Host{engine, deviceManager, updater, dataDir(),
         [this](int d) { stepKit(d); }, [this](Component* c) { showKitMenu(c); },
         [this] { return kitLabel.isNotEmpty() ? kitLabel : String::fromUTF8(u8"Kit atual"); },
@@ -55,6 +56,8 @@ MainComponent::MainComponent() {
                 return sr > 0 ? (d->getCurrentBufferSizeSamples() + d->getInputLatencyInSamples() + d->getOutputLatencyInSamples()) * 1000.0 / sr : 0.0;
             }
             return 0.0; }});
+
+    host->rec = recorder.get();
 
     // primeira vez com os sons gravados: aplica o kit acústico
     {
@@ -153,6 +156,7 @@ void MainComponent::prepareToPlay(int samplesPerBlockExpected, double sampleRate
     inBuf.assign(nexus::kMaxInputs, std::vector<float>(cap, 0.0f)); outX.assign(nexus::kMaxOutputs - 2, std::vector<float>(cap, 0.0f)); outL.assign(cap, 0.0f); outR.assign(cap, 0.0f);
     currentFs = sampleRate;
     engine.prepare(sampleRate);
+    recorder->prepare(sampleRate, static_cast<int>(cap));
     addFactorySounds();
     loadCustomSounds();
     MessageManager::callAsync([this] { refreshAll(); });
@@ -178,7 +182,9 @@ void MainComponent::getNextAudioBlock(const AudioSourceChannelInfo& info) {
 
         float* extra[nexus::kMaxOutputs - 2] = {};
         for (int c = 2; c < nexus::kMaxOutputs; ++c) { if (c < nCh) { auto& v = outX[static_cast<size_t>(c - 2)]; FloatVectorOperations::clear(v.data(), n); extra[c - 2] = v.data(); } }
+        recorder->beforeBlock(n);
         engine.processBlock(inPtr, use, outL.data(), outR.data(), n, extra);
+        recorder->afterBlock(outL.data(), outR.data(), n);
 
         for (int ch = 0; ch < nCh; ++ch) {
             if (ch == 0) FloatVectorOperations::copy(buf->getWritePointer(0, at), outL.data(), n);

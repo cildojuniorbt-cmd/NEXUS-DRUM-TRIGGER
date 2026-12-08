@@ -533,6 +533,66 @@ int main() {
         CHECK(std::fabs(h2.first - hard.first) > 1e-4f, "batidas seguidas alternam as variações (round robin)");
     }
 
+    { // Gravação: o motor entrega mix, faixas separadas e as batidas com a posição exata
+        auto tapRun = [&](Engine& e, const Chans& c, std::vector<std::vector<float>>& trk, std::vector<long>& hitPos, std::vector<int>& hitIdx) {
+            const size_t n = c[0].size(); const int B = 256;
+            trk.assign(2 * kRecTracks + 2, std::vector<float>(n, 0.0f));
+            RecTap tap; e.tap = &tap;
+            std::vector<float> L(B), R(B);
+            std::vector<const float*> in(c.size());
+            for (size_t at = 0; at < n; at += B) {
+                const int m = static_cast<int>(std::min<size_t>(B, n - at));
+                for (int t = 0; t < kRecTracks; ++t) { tap.L[t] = trk[2 * t].data() + at; tap.R[t] = trk[2 * t + 1].data() + at; }
+                for (size_t k = 0; k < c.size(); ++k) in[k] = c[k].data() + at;
+                e.processBlock(in.data(), static_cast<int>(c.size()), L.data(), R.data(), m);
+                std::copy(L.begin(), L.begin() + m, trk[2 * kRecTracks].begin() + static_cast<long>(at));
+                for (int h = 0; h < tap.numHits; ++h) { hitPos.push_back(static_cast<long>(at) + tap.hits[h].offset); hitIdx.push_back(tap.hits[h].idx); }
+            }
+            e.tap = nullptr;
+        };
+        { // Modo HX: trigger na entrada 2, microfone na entrada 1
+            Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.eadKickTrigger = true; e.params.eadTrigInput = 1; e.params.eadMicInput = 0;
+            auto c = silence(2, 48000); addHit(c[1], 9600, 0.8f, 90.0f);
+            for (size_t i = 0; i < 48000; ++i) c[0][i] = 0.01f * std::sin(0.01f * static_cast<float>(i));
+            std::vector<std::vector<float>> trk; std::vector<long> pos; std::vector<int> idx;
+            tapRun(e, c, trk, pos, idx);
+            bool mixSame = true, micSame = true, trigSame = true;
+            for (size_t i = 0; i < 48000; ++i) {
+                if (std::fabs(trk[0][i] - trk[2 * kRecTracks][i]) > 1e-6f) mixSame = false;
+                if (std::fabs(trk[2][i] - c[0][i]) > 1e-7f) micSame = false;
+                if (std::fabs(trk[6][i] - c[1][i]) > 1e-7f) trigSame = false;
+            }
+            CHECK(mixSame, "gravação: a faixa MIX PRONTO é exatamente o som que sai");
+            CHECK(micSame && trigSame, "gravação HX: microfone e trigger gravados crus, cada um na sua faixa");
+            CHECK(pos.size() == 1 && idx[0] == 0 && pos[0] >= 9600 && pos[0] < 9600 + 480, "gravação HX: a batida do bumbo vai para o MIDI na posição certa (< 10 ms)");
+            float kit = 0; for (size_t i = 9600; i < 20000; ++i) kit = std::max(kit, std::fabs(trk[4][i]));
+            CHECK(kit > 0.05f, "gravação HX: a faixa KIT recebe o som do bumbo disparado");
+        }
+        { // Módulo: cada grupo na sua faixa; mix seco sem reverb
+            Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Module); e.params.activePads = 16; e.params.reverbWet = 0.6f;
+            auto c = silence(2, 48000); addHit(c[1], 9600, 0.6f, 200.0f);     // caixa (entrada 2)
+            std::vector<std::vector<float>> trk; std::vector<long> pos; std::vector<int> idx;
+            tapRun(e, c, trk, pos, idx);
+            float bumbo = 0, caixa = 0; for (size_t i = 0; i < 48000; ++i) { bumbo = std::max(bumbo, std::fabs(trk[2][i])); caixa = std::max(caixa, std::fabs(trk[4][i])); }
+            CHECK(pos.size() == 1 && idx[0] == 1 && caixa > 0.05f && bumbo < 1e-6f, "gravação Módulo: a caixa vai só para a faixa CAIXA e para o MIDI");
+            Engine d; setup(d); d.params.mode = static_cast<int>(Mode::Module); d.params.activePads = 16; d.params.reverbWet = 0.6f;
+            // mix seco: depois que a caixa acaba, a cauda do reverb não aparece
+            {
+                const size_t n = 48000; const int B = 256; RecTap tp; tp.dryMix = true; d.tap = &tp;
+                std::vector<float> dry(n), wet(n), L(B), R(B);
+                for (size_t at = 0; at < n; at += B) {
+                    tp.L[0] = dry.data() + at; tp.R[0] = nullptr;
+                    const float* in[2] = {c[0].data() + at, c[1].data() + at};
+                    const int m = static_cast<int>(std::min<size_t>(B, n - at));
+                    d.processBlock(in, 2, L.data(), R.data(), m);
+                    std::copy(L.begin(), L.begin() + m, wet.begin() + static_cast<long>(at));
+                }
+                double tailDry = 0, tailWet = 0;
+                for (size_t i = 30000; i < n; ++i) { tailDry += std::fabs(dry[i]); tailWet += std::fabs(wet[i]); }
+                CHECK(tailWet > 0.01 && tailDry < tailWet * 0.25, "gravação: SOM SECO tira o reverb do mix gravado");
+            }
+        }
+    }
     std::printf("\n%s (%d falha%s)\n", failures ? "TESTES FALHARAM" : "TODOS OS TESTES PASSARAM", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

@@ -5,6 +5,7 @@
 #include "core/Engine.h"
 #include "Theme.h"
 #include "Updater.h"
+#include "Recorder.h"
 
 namespace mdk { class View; struct Host; }
 
@@ -56,6 +57,7 @@ private:
     std::shared_ptr<juce::FileChooser> chooser;
     UpdateChecker updater;
     int updDelay = 90;
+    std::unique_ptr<mdk::Recorder> recorder;
     std::unique_ptr<mdk::Host> host;
     std::unique_ptr<mdk::View> view;
 

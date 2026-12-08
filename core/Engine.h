@@ -158,8 +158,24 @@ struct EngineStatus {
     }
 };
 
+// Gravação (aba GRAVAR): o motor entrega cada faixa separada, amostra por amostra.
+// Faixa 0 = mix (pronto ou seco). Modo HX: 1 = microfone cru, 2 = kit (sons somados), 3 = trigger cru.
+// Módulo: 1 = bumbo, 2 = caixa, 3 = tons e surdos, 4 = chimbal e pratos (ou os overheads).
+constexpr int kRecTracks = 5;
+struct RecTap {
+    float* L[kRecTracks] = {};
+    float* R[kRecTracks] = {};
+    bool dryMix = false;            // mix seco: sem reverb, eco e efeitos do master
+    struct Hit { int idx = 0; bool zone = false; float vel = 0.0f; int offset = 0; };
+    static constexpr int kMaxHits = 256;
+    Hit hits[kMaxHits];
+    int numHits = 0;
+};
+
 class Engine {
 public:
+    RecTap* tap = nullptr;          // quando ligado, recebe as faixas do bloco (o app aponta os buffers antes de cada bloco)
+
     EngineParams params;
     EngineStatus status;
 
@@ -261,6 +277,8 @@ public:
         const float width = params.stereoWidth.load();
 
         // comandos da interface
+        curSample = 0;
+        if (tap) tap->numHits = 0;
         for (int p = 0; p < kNumPads; ++p) {
             const int m = params.manualHit[p].exchange(0);
             if (m > 0) fire(params.pad[p], p, static_cast<float>(m) / 1000.0f, false);
@@ -274,7 +292,9 @@ public:
 
         float inPeak[kMaxInputs] = {};
         float gr = 0.0f;
+        RecTap* const tp = tap;
         for (int i = 0; i < n; ++i) {
+            curSample = i;
             float x[kMaxInputs];
             for (int c = 0; c < kMaxInputs; ++c) {
                 x[c] = (c < nIn && inputs[c]) ? inputs[c][i] : 0.0f;
@@ -325,11 +345,13 @@ public:
             float bus[kMaxOutputs] = {};
             float cL[kChannels] = {}, cR[kChannels] = {};
             renderVoices(cL, cR, bus);
+            float gL[kRecTracks] = {}, gR[kRecTracks] = {};
             for (int c = 0; c < kChannels; ++c) {
                 if (cL[c] == 0.0f && cR[c] == 0.0f && !chEqOn[c]) continue;
                 float l = cL[c] * elec, r = cR[c] * elec;
                 if (chEqOn[c]) chEq[c].process(l, r);
                 eL += l; eR += r;
+                if (tp && !hybrid && c < kNumPads) { const int gi = c == 0 ? 1 : (c == 1 ? 2 : (c <= 6 ? 3 : 4)); gL[gi] += l; gR[gi] += r; }
                 rvL += l * chRev[c]; rvR += r * chRev[c];
                 dyL += l * chDly[c]; dyR += r * chDly[c];
             }
@@ -353,6 +375,7 @@ public:
             }
 
             float L = aL + eL, R = aR + eR;
+            const float dryL = L, dryR = R;
             rvL += aL * acRev; rvR += aR * acRev;
             dyL += aL * acDly; dyR += aR * acDly;
 
@@ -374,6 +397,24 @@ public:
                 L = softLimit(l * master); R = softLimit(r * master);
             }
             outL[i] = L; outR[i] = R;
+            if (tp) {
+                float mL = L, mR = R;
+                if (tp->dryMix && !bypassOn) {
+                    mL = softLimit(softLimit(dryL * master) + softLimit(bus[0] * elec * master));
+                    mR = softLimit(softLimit(dryR * master) + softLimit(bus[1] * elec * master));
+                }
+                auto put = [&](int t, float l, float r) { if (tp->L[t]) tp->L[t][i] = l; if (tp->R[t]) tp->R[t][i] = r; };
+                put(0, mL, mR);
+                if (hybrid) {
+                    const float ra = (micA < nIn && inputs[micA]) ? inputs[micA][i] : 0.0f;
+                    const float rb = (micB < nIn && inputs[micB]) ? inputs[micB][i] : ra;
+                    const float rt = (trigIn >= 0 && trigIn < nIn && inputs[trigIn]) ? inputs[trigIn][i] : 0.0f;
+                    put(1, ra, rb); put(2, eL, eR); put(3, rt, rt); put(4, 0.0f, 0.0f);
+                } else {
+                    if (ohModule) { gL[4] += aL; gR[4] += aR; }
+                    for (int t = 1; t < kRecTracks; ++t) put(t, gL[t], gR[t]);
+                }
+            }
             prevOut = 0.5f * (L + R);
             outMeter = std::max(outMeter * 0.9995f, std::max(std::fabs(L), std::fabs(R)));
         }
@@ -445,6 +486,7 @@ private:
         status.lastVelocity[statusIdx].store(velocity, std::memory_order_relaxed);
         status.hitCount[statusIdx].fetch_add(1u, std::memory_order_relaxed);
         if (announce) status.pushHit(statusIdx, isZone, velocity);
+        if (announce && tap && tap->numHits < RecTap::kMaxHits) tap->hits[tap->numHits++] = {statusIdx, isZone, velocity, curSample};
         if (pp.mute.load() || (isZone ? (anySoloZone && !pp.solo.load()) : (anySolo && !pp.solo.load()))) return;
         const float sens = pp.velocitySens.load();
         const float vel = 1.0f - sens + sens * velocity; // sens=0 -> sempre 1.0
@@ -519,6 +561,7 @@ private:
     int zoneHold[kNumZones] = {};
     int calSeen = -1, calN = 0;
     float calSum[kBands] = {};
+    int curSample = 0;
     Eq3 eq; Compressor comp; Reverb reverb;
     Eq3 chEq[kChannels];
     bool chEqOn[kChannels] = {};

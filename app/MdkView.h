@@ -3,6 +3,7 @@
 // Mixer, Setup, faixa de volumes e coluna direita (Master). Tudo em coordenadas do palco 1671 x 941.
 #include "Mdk.h"
 #include "Updater.h"
+#include "Recorder.h"
 #include "core/Engine.h"
 
 namespace mdk {
@@ -18,6 +19,7 @@ struct Host {
     std::function<juce::String()> kitName;
     std::function<void()> saveKit, importSounds, changed;
     std::function<double()> latencyMs;
+    Recorder* rec = nullptr;
 };
 
 inline const char* kZoneNames[nexus::kNumZones] = {"BUMBO", "CAIXA", "CHIMBAL", "TOM 1", "TOM 2", "PRATO"};
@@ -1208,18 +1210,492 @@ private:
 };
 
 // ============================================================================ a tela inteira
+// ============================================================================ GRAVAR (mini DAW: grava o som pronto, as faixas e o MIDI)
+class RecScreen : public Screen, private juce::Timer {
+public:
+    explicit RecScreen(Host& h) : Screen(h), rec(*h.rec) {
+        for (auto* b : std::initializer_list<juce::Component*>{&bStart, &bPlay, &bStop, &bRec, &bDn, &bUp, &bShare, &bExport, &bPgUp, &bPgDn, &f0, &f1, &f2})
+            addAndMakeVisible(b);
+        for (auto* c : std::initializer_list<juce::Component*>{&tClick, &tCount, &tLoop, &som, &lanes}) addAndMakeVisible(c);
+        bStart.onClick = [this] { rec.toStart(); repaint(); };
+        bPlay.onClick = [this] { rec.togglePlay(); repaint(); };
+        bStop.onClick = [this] { stopAll(); };
+        bPlay.lit = [this] { return rec.getState() == Recorder::Playing; };
+        bRec.onClick = [this] {
+            const int st = rec.getState();
+            if (st == Recorder::Recording || st == Recorder::CountIn) { stopAll(); return; }
+            if (host.dm.getCurrentAudioDevice() == nullptr) { status = u8("Ligue a interface de áudio em Setup › Áudio"); repaint(); return; }
+            rec.resetPeak(); rec.record(); status.clear(); refresh();
+        };
+        bStart.kind = 0; bPlay.kind = 1; bStop.kind = 2;
+        bDn.onClick = [this] { rec.bpm = juce::jmax(40, rec.bpm.load() - 1); repaint(); };
+        bUp.onClick = [this] { rec.bpm = juce::jmin(240, rec.bpm.load() + 1); repaint(); };
+        bDn.fontSize = bUp.fontSize = 20.0f;
+        tClick.get = [this] { return rec.clickOn.load(); }; tClick.set = [this](bool v) { rec.clickOn = v; };
+        tCount.get = [this] { return rec.countOn.load(); }; tCount.set = [this](bool v) { rec.countOn = v; };
+        tLoop.get = [this] { return rec.loopOn.load(); };   tLoop.set = [this](bool v) { rec.loopOn = v; };
+        for (auto* t : {&tClick, &tCount, &tLoop}) t->onChange = [this] { repaint(); };
+        som.a = "PRONTO"; som.b = "SECO";
+        som.get = [this] { return rec.dryOn.load() ? 1 : 0; }; som.set = [this](int v) { rec.dryOn = v == 1; };
+        som.onChange = [this] { repaint(); };
+        f0.setButtonText("WAV 24 bits"); f1.setButtonText("WAV 16 bits"); f2.setButtonText("OGG");
+        int fi = 0;
+        for (auto* b : {&f0, &f1, &f2}) { b->style = Button::Tab; b->fontSize = 13.0f; b->rajFont = false; b->onClick = [this, fi] { format = fi; layoutFormat(); }; ++fi; }
+        bExport.style = Button::Filled; bExport.fontSize = 15.0f;
+        bExport.onClick = [this] { doExport(); };
+       #if JUCE_ANDROID || JUCE_IOS
+        bShare.setButtonText("COMPARTILHAR");
+       #else
+        bShare.setButtonText("ABRIR PASTA");
+       #endif
+        bShare.onClick = [this] { share(); };
+        bPgUp.onClick = [this] { takePage = juce::jmax(0, takePage - 1); repaint(); };
+        bPgDn.onClick = [this] { if ((takePage + 1) * 3 < static_cast<int>(rec.takes.size())) ++takePage; repaint(); };
+        bPgUp.fontSize = bPgDn.fontSize = 15.0f;
+        lanes.owner = this;
+        layoutFormat();
+    }
+    ~RecScreen() override { stopTimer(); }
+
+    void refresh() override {
+        if (rec.takesHx.load() != (isHx(e) ? 1 : 0)) status.clear();
+        rec.syncMode();
+        tracks = rec.tracksFor(isHx(e));
+        lanes.build();
+        if (rec.curTake < 0 && !rec.takes.empty() && rec.getState() == Recorder::Idle) rec.select(0);
+        takePage = juce::jlimit(0, juce::jmax(0, (static_cast<int>(rec.takes.size()) - 1) / 3), takePage);
+        resized(); repaint(); lanes.repaint();
+    }
+    void visibilityChanged() override { if (isVisible()) startTimerHz(30); else stopTimer(); }
+
+    void paint(juce::Graphics& g) override {
+        const int st = rec.getState();
+        const bool recOn = st == Recorder::Recording || st == Recorder::CountIn;
+        box(g, transRect.toFloat(), edge2);
+        box(g, ctrlRect.toFloat(), edge2);
+        // botão REC (vermelho)
+        { auto r = bRec.getBounds().toFloat();
+          g.setColour(recOn ? red.withAlpha(0.22f) : juce::Colour(0xff1a1c20)); g.fillRoundedRectangle(r, 12);
+          if (recOn) { g.setColour(red.withAlpha(0.35f)); g.drawRoundedRectangle(r.expanded(2), 13, 3); }
+          g.setColour(recOn ? red : juce::Colour(0xff4a2026)); g.drawRoundedRectangle(r.reduced(1), 12, 2);
+          auto d = juce::Rectangle<float>(22, 22).withCentre({r.getX() + 26, r.getCentreY()});
+          if (st != Recorder::CountIn || (juce::Time::getMillisecondCounter() / 250) % 2) { g.setColour(red.withAlpha(0.45f)); g.fillEllipse(d.expanded(4)); }
+          g.setColour(red); g.fillEllipse(d);
+          label(g, "REC", r.toNearestInt().withTrimmedLeft(46), raj(17.0f), recOn ? juce::Colour(0xffffd5d9) : text); }
+        // display (tempo)
+        { auto d = lcdRect.toFloat();
+          g.setColour(lcd); g.fillRoundedRectangle(d, 12);
+          g.setColour(juce::Colours::white.withAlpha(0.018f)); for (float y = d.getY(); y < d.getBottom(); y += 3) g.fillRect(d.getX(), y, d.getWidth(), 1.0f);
+          g.setColour(juce::Colour(0xff1c2633)); g.drawRoundedRectangle(d.reduced(1), 12, 2);
+          juce::String tag = "PARADO"; juce::Colour tc = lcdDim;
+          if (st == Recorder::CountIn) { tag = "CONTAGEM"; tc = amber; }
+          else if (st == Recorder::Recording) { tag = u8("● GRAVANDO"); tc = red; }
+          else if (st == Recorder::Playing) { tag = u8("▶ TOCANDO"); tc = juce::Colour(0xff2fe36a); }
+          auto tg = juce::Rectangle<float>(d.getX() + 14, d.getY() + 10, static_cast<float>(mono(11.0f).getStringWidth(tag)) + 14, 18);
+          g.setColour(tc); g.fillRoundedRectangle(tg, 4);
+          label(g, tag, tg.toNearestInt(), mono(11.0f), juce::Colour(0xff0a0a0a), juce::Justification::centred);
+          const juce::String sub = (isHx(e) ? juce::String("Modo HX") : u8("Bateria eletrônica"))
+                                   + u8(" · ") + (recOn ? u8("novo take") : (rec.curTake >= 0 ? rec.curName : u8("sem take")));
+          label(g, sub, juce::Rectangle<int>(static_cast<int>(tg.getRight()) + 8, static_cast<int>(tg.getY()), lcdRect.getRight() - static_cast<int>(tg.getRight()) - 20, 18), mono(11.0f), lcdDim);
+          const double s = rec.seconds();
+          const auto c = recOn ? juce::Colour(0xffff6b78) : accent;
+          g.setColour(c.withAlpha(0.35f)); g.setFont(mono(30.0f));
+          label(g, timeText(s), juce::Rectangle<int>(lcdRect.getX() + 14, lcdRect.getY() + 32, 190, 36), mono(30.0f), c);
+          const double beat = s * rec.bpm.load() / 60.0;
+          const juce::String bb = beat < 0 ? juce::String(juce::jmin(4, static_cast<int>(std::ceil(-beat)))) + "..." : "COMP " + juce::String(static_cast<int>(beat / 4) + 1) + u8(" · ") + juce::String(static_cast<int>(beat) % 4 + 1);
+          label(g, bb, juce::Rectangle<int>(lcdRect.getX() + 196, lcdRect.getY() + 40, lcdRect.getWidth() - 206, 26), mono(13.0f), lcdDim); }
+        // BPM e chaves
+        label(g, "BPM", juce::Rectangle<int>(bDn.getX(), ctrlRect.getY() + 8, bUp.getRight() - bDn.getX(), 14), raj(12.0f), dim, juce::Justification::centred);
+        label(g, juce::String(rec.bpm.load()), juce::Rectangle<int>(bDn.getRight(), bDn.getY(), bUp.getX() - bDn.getRight(), bDn.getHeight()), mono(20.0f), accent, juce::Justification::centred);
+        auto tl = [&](juce::Component& t, const char* n, bool on) {
+            label(g, u8(n), juce::Rectangle<int>(t.getX() - 20, ctrlRect.getY() + 8, t.getWidth() + 40, 14), raj(12.0f), on ? accent : dim, juce::Justification::centred); };
+        tl(tClick, "CLICK", rec.clickOn.load()); tl(tCount, "CONTAGEM", rec.countOn.load()); tl(tLoop, "LOOP", rec.loopOn.load());
+        label(g, "SOM GRAVADO", juce::Rectangle<int>(som.getX(), ctrlRect.getY() + 8, som.getWidth(), 14), raj(12.0f), dim, juce::Justification::centred);
+        // takes
+        box(g, takesRect.toFloat(), edge2);
+        label(g, "TAKES", takesRect.reduced(12, 0).withTrimmedTop(8).withHeight(20), raj(14.5f), text);
+        const int nT = static_cast<int>(rec.takes.size());
+        label(g, juce::String(nT) + (nT == 1 ? " take" : " takes"), juce::Rectangle<int>(takesRect.getX() + 80, takesRect.getY() + 8, bPgUp.getX() - takesRect.getX() - 88, 20), mono(11.0f), dim, juce::Justification::centredRight);
+        for (int r = 0; r < 3; ++r) {
+            const int i = takePage * 3 + r;
+            auto rr = takeRow(r).toFloat();
+            if (i >= nT) { if (nT == 0 && r == 0) label(g, u8("Toque em REC para gravar o primeiro take"), rr.toNearestInt().reduced(10, 0), body(12.5f), dim); continue; }
+            const auto& t = rec.takes[static_cast<size_t>(i)];
+            const bool sel = i == rec.curTake;
+            g.setColour(sel ? juce::Colours::black.withAlpha(0.55f) : field); g.fillRoundedRectangle(rr, 8);
+            g.setColour(sel ? accent : juce::Colour(0xff22262a)); g.drawRoundedRectangle(rr.reduced(0.5f), 8, 1);
+            led(g, {rr.getX() + 14, rr.getCentreY()}, 8, accent, sel);
+            label(g, t.name, rr.toNearestInt().withTrimmedLeft(28).withTrimmedRight(96), raj(14.5f), text);
+            label(g, timeText(t.seconds).upToLastOccurrenceOf(".", false, false), rr.toNearestInt().withTrimmedRight(30), mono(11.5f), muted, juce::Justification::centredRight);
+            label(g, u8("★"), rr.toNearestInt().withTrimmedRight(10), body(14.0f), t.fav ? amber : juce::Colour(0xff3a3f45), juce::Justification::centredRight);
+        }
+        // exportar
+        box(g, expRect.toFloat(), edge2);
+        label(g, "EXPORTAR", expRect.reduced(14, 0).withTrimmedTop(8).withHeight(20), raj(14.5f), text);
+        label(g, status.isNotEmpty() ? status : exportHint(), juce::Rectangle<int>(expRect.getX() + 104, expRect.getY() + 8, expRect.getWidth() - 118, 20),
+              mono(11.0f), status.isNotEmpty() ? statusCol : dim);
+        const char* en[3] = {"MIX ESTÉREO", "FAIXAS SEPARADAS", "MIDI (.mid)"};
+        const juce::String es[3] = {u8("Um arquivo, som pronto"), isHx(e) ? u8("Mic, kit e trigger") : u8("Um arquivo por grupo"), u8("Para usar na sua DAW")};
+        for (int k = 0; k < 3; ++k) {
+            auto r = optRect(k).toFloat();
+            const bool on = opt[k];
+            g.setColour(on ? juce::Colours::black.withAlpha(0.55f) : field); g.fillRoundedRectangle(r, 8);
+            g.setColour(on ? accent : edge2); g.drawRoundedRectangle(r.reduced(0.5f), 8, 1);
+            auto cb = juce::Rectangle<float>(18, 18).withCentre({r.getX() + 19, r.getCentreY()});
+            g.setColour(on ? accent : juce::Colours::transparentBlack); g.fillRoundedRectangle(cb, 4);
+            g.setColour(on ? accent : edge2); g.drawRoundedRectangle(cb, 4, 2);
+            if (on) label(g, u8("✓"), cb.toNearestInt(), body(13.0f, true), juce::Colour(0xff0a0a0a), juce::Justification::centred);
+            label(g, u8(en[k]), r.toNearestInt().withTrimmedLeft(36).withTrimmedTop(4).withHeight(20), raj(13.5f), text);
+            label(g, es[k], r.toNearestInt().withTrimmedLeft(36).withTrimmedTop(22).withHeight(14), body(10.5f), dim);
+        }
+        { auto fr = juce::Rectangle<float>(static_cast<float>(f0.getX() - 3), static_cast<float>(f0.getY() - 3), static_cast<float>(f2.getRight() - f0.getX() + 6), static_cast<float>(f0.getHeight() + 6));
+          g.setColour(well); g.fillRoundedRectangle(fr, 9); }
+        // nível
+        box(g, lvlRect.toFloat(), edge2);
+        label(g, u8("NÍVEL DE GRAVAÇÃO"), lvlRect.reduced(12, 0).withTrimmedTop(8).withHeight(20), raj(14.0f), text);
+        for (int k = 0; k < 2; ++k) {
+            auto r = juce::Rectangle<float>(static_cast<float>(lvlRect.getX() + 28), static_cast<float>(lvlRect.getY() + 38 + k * 18), static_cast<float>(lvlRect.getWidth() - 40), 9);
+            label(g, k == 0 ? "E" : "D", juce::Rectangle<int>(lvlRect.getX() + 12, static_cast<int>(r.getY()) - 3, 14, 14), mono(11.0f), dim);
+            g.setColour(well); g.fillRoundedRectangle(r, 2);
+            const float f = levelToFrac(meter[k]);
+            auto fill = r.withWidth(r.getWidth() * f);
+            g.setGradientFill(juce::ColourGradient(juce::Colour(0xff2fe36a), r.getX(), 0, juce::Colour(0xffff4b3e), r.getRight(), 0, false));
+            g.fillRect(fill);
+            g.setColour(juce::Colours::black.withAlpha(0.55f)); for (float x = r.getX() + 4; x < fill.getRight(); x += 4) g.fillRect(x, r.getY(), 1.0f, r.getHeight());
+        }
+        const float pk = rec.peakDb();
+        const bool clip = pk > -0.3f;
+        label(g, (pk < -90 ? u8("Pico —") : "Pico " + dbText(pk)) + (clip ? u8(" · CLIPOU") : u8(" · sem clipar")), juce::Rectangle<int>(lvlRect.getX() + 12, lvlRect.getY() + 78, lvlRect.getWidth() - 20, 16), mono(11.0f), clip ? red : muted);
+        label(g, u8("WAV 24 bits · ") + juce::String(rec.sampleRate() / 1000.0, 1).replace(".0", "").replaceCharacter('.', ',') + " kHz", juce::Rectangle<int>(lvlRect.getX() + 12, lvlRect.getY() + 98, lvlRect.getWidth() - 20, 16), mono(11.0f), muted);
+        label(g, freeText, juce::Rectangle<int>(lvlRect.getX() + 12, lvlRect.getY() + 118, lvlRect.getWidth() - 20, 16), mono(11.0f), muted);
+    }
+
+    void resized() override {
+        auto r = getLocalBounds();
+        auto top = r.removeFromTop(74); r.removeFromTop(10);
+        auto bot = r.removeFromBottom(152); r.removeFromBottom(10);
+        lanes.setBounds(r);
+        transRect = top.removeFromLeft(312); top.removeFromLeft(10);
+        { auto t = transRect.reduced(12, 11);
+          bStart.setBounds(t.removeFromLeft(54)); t.removeFromLeft(8);
+          bPlay.setBounds(t.removeFromLeft(64)); t.removeFromLeft(8);
+          bStop.setBounds(t.removeFromLeft(54)); t.removeFromLeft(8);
+          bRec.setBounds(t.removeFromLeft(92)); }
+        lcdRect = top.removeFromLeft(300); top.removeFromLeft(10);
+        ctrlRect = top;
+        { auto c = ctrlRect.reduced(14, 0);
+          auto bpm = c.removeFromLeft(120);
+          bDn.setBounds(bpm.getX(), ctrlRect.getY() + 28, 34, 34); bUp.setBounds(bpm.getRight() - 34, ctrlRect.getY() + 28, 34, 34);
+          c.removeFromLeft(18);
+          for (auto* t : {&tClick, &tCount, &tLoop}) { auto s = c.removeFromLeft(80); t->setBounds(s.getCentreX() - 26, ctrlRect.getY() + 32, 52, 28); }
+          som.setBounds(c.getRight() - 170, ctrlRect.getY() + 28, 170, 36); }
+        takesRect = bot.removeFromLeft(330); bot.removeFromLeft(10);
+        lvlRect = bot.removeFromRight(210); bot.removeFromRight(10);
+        expRect = bot;
+        bPgDn.setBounds(takesRect.getRight() - 40, takesRect.getY() + 6, 28, 24);
+        bPgUp.setBounds(takesRect.getRight() - 72, takesRect.getY() + 6, 28, 24);
+        { auto e2 = expRect.reduced(14, 0);
+          auto row = juce::Rectangle<int>(e2.getX(), expRect.getBottom() - 54, e2.getWidth(), 42);
+          bExport.setBounds(row.removeFromRight(130)); row.removeFromRight(10);
+          bShare.setBounds(row.removeFromRight(150)); row.removeFromRight(10);
+          auto f = row.removeFromLeft(330).reduced(3, 4);
+          const int w = f.getWidth() / 3;
+          f0.setBounds(f.removeFromLeft(w)); f1.setBounds(f.removeFromLeft(w)); f2.setBounds(f); }
+        updateFree();
+    }
+
+    void mouseUp(const juce::MouseEvent& ev) override {
+        const auto p = ev.getPosition();
+        for (int k = 0; k < 3; ++k) if (optRect(k).contains(p)) { opt[k] = !opt[k]; status.clear(); repaint(); return; }
+        for (int r = 0; r < 3; ++r) {
+            const int i = takePage * 3 + r;
+            if (!takeRow(r).contains(p) || i >= static_cast<int>(rec.takes.size())) continue;
+            if (i == rec.curTake || p.x > takeRow(r).getRight() - 28) takeMenu(i);
+            else { rec.select(i); status.clear(); }
+            lanes.repaint(); repaint(); return;
+        }
+    }
+
+private:
+    friend struct Lanes;
+    struct Lanes : public juce::Component {
+        RecScreen* owner = nullptr;
+        struct Row { Button r{"R"}, m{"M"}, s{"S"}; };
+        std::vector<std::unique_ptr<Row>> rows;
+        static constexpr int kHead = 268, kRuler = 26;
+        void build() {
+            auto& rc = owner->rec;
+            const int mi = isHx(owner->e) ? 0 : 1;
+            rows.clear();
+            for (size_t i = 0; i < owner->tracks.size(); ++i) {
+                auto row = std::make_unique<Row>();
+                const int k = Recorder::key(owner->tracks[i]);
+                for (auto* b : {&row->r, &row->m, &row->s}) { b->fontSize = 12.0f; addAndMakeVisible(b); }
+                row->r.tint = red; row->m.tint = amber;
+                row->r.onClick = [this, mi, k] { auto& a = owner->rec.arm[mi][k]; if (owner->rec.getState() == Recorder::Recording) return; a = !a.load(); sync(); };
+                row->m.onClick = [this, mi, k] { auto& a = owner->rec.mute[mi][k]; a = !a.load(); sync(); };
+                row->s.onClick = [this, mi, k] { auto& a = owner->rec.solo[mi][k]; a = !a.load(); sync(); };
+                if (owner->tracks[i].midi) { row->m.setVisible(false); row->s.setVisible(false); }
+                rows.push_back(std::move(row));
+            }
+            juce::ignoreUnused(rc);
+            sync(); resized();
+        }
+        void sync() {
+            const int mi = isHx(owner->e) ? 0 : 1;
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const int k = Recorder::key(owner->tracks[i]);
+                rows[i]->r.active = owner->rec.arm[mi][k].load(); rows[i]->m.active = owner->rec.mute[mi][k].load(); rows[i]->s.active = owner->rec.solo[mi][k].load();
+                rows[i]->r.repaint(); rows[i]->m.repaint(); rows[i]->s.repaint();
+            }
+            repaint();
+        }
+        juce::Rectangle<int> rowRect(size_t i) const {
+            const int n = juce::jmax(1, static_cast<int>(rows.size()));
+            const int h = (getHeight() - kRuler) / n;
+            return {0, kRuler + static_cast<int>(i) * h, getWidth(), h};
+        }
+        void resized() override {
+            for (size_t i = 0; i < rows.size(); ++i) {
+                auto r = rowRect(i);
+                const int y = r.getCentreY() - 13;
+                rows[i]->s.setBounds(kHead - 40, y, 30, 26);
+                rows[i]->m.setBounds(kHead - 74, y, 30, 26);
+                rows[i]->r.setBounds(kHead - 108, y, 30, 26);
+            }
+        }
+        double viewSeconds() const {
+            const double bar = 4 * 60.0 / juce::jmax(30, owner->rec.bpm.load());
+            return juce::jmax(16 * bar, owner->rec.length() * 1.06, owner->rec.seconds() * 1.06);
+        }
+        void paint(juce::Graphics& g) override {
+            auto& rc = owner->rec;
+            const auto r = getLocalBounds().toFloat();
+            g.setColour(juce::Colour(0xff07090c)); g.fillRoundedRectangle(r, 12);
+            g.setColour(edge); g.drawRoundedRectangle(r.reduced(0.5f), 12, 1);
+            const float x0 = kHead, w = r.getWidth() - kHead - 1;
+            const double vs = viewSeconds();
+            const double bar = 4 * 60.0 / juce::jmax(30, rc.bpm.load());
+            const int nBars = static_cast<int>(std::ceil(vs / bar));
+            const int every = nBars > 48 ? 8 : (nBars > 24 ? 4 : (nBars > 16 ? 2 : 1));
+            // régua
+            g.setColour(juce::Colour(0xff0d0f12)); g.fillRect(juce::Rectangle<float>(1, 1, r.getWidth() - 2, kRuler - 1));
+            g.setColour(juce::Colour(0xff1d2126)); g.drawHorizontalLine(kRuler, 0, r.getWidth()); g.drawVerticalLine(kHead, 0, r.getHeight());
+            const bool hx = isHx(owner->e);
+            label(g, hx ? u8("SESSÃO · MODO HX") : u8("SESSÃO · MÓDULO"), juce::Rectangle<int>(12, 0, kHead - 20, kRuler), raj(12.5f), accent);
+            if (rc.loopOn.load() && rc.length() > 0) { g.setColour(glow(0.14f)); g.fillRect(x0, 1.0f, static_cast<float>(rc.length() / vs) * w, static_cast<float>(kRuler) - 1); g.setColour(accent); g.fillRect(x0, kRuler - 2.0f, static_cast<float>(rc.length() / vs) * w, 2.0f); }
+            for (int b = 0; b < nBars; b += every) {
+                const float x = x0 + static_cast<float>(b * bar / vs) * w;
+                g.setColour(juce::Colour(0xff3a4048)); g.drawVerticalLine(static_cast<int>(x), 4, kRuler - 2.0f);
+                g.setColour(juce::Colour(0xff14181d)); g.drawVerticalLine(static_cast<int>(x), kRuler + 1.0f, r.getHeight() - 2);
+                label(g, juce::String(b + 1), juce::Rectangle<int>(static_cast<int>(x) + 4, 5, 40, 14), mono(10.5f), dim);
+            }
+            const int st = rc.getState();
+            const bool recOn = st == Recorder::Recording;
+            const int mi = hx ? 0 : 1;
+            const int np = rc.numPeaks(), mask = rc.peaksAvailable();
+            for (size_t i = 0; i < owner->tracks.size(); ++i) {
+                const auto& t = owner->tracks[i];
+                auto rr = rowRect(i).toFloat();
+                const int k = Recorder::key(t);
+                const bool armed = rc.arm[mi][k].load();
+                const bool live = recOn && armed;
+                auto c = t.midi ? juce::Colour(0xff9b5cff) : ((hx && t.slot == 1) || (!hx && t.name == "OVERHEADS") ? mic : (hx && t.slot == 3 ? dim : accent));
+                if (live) { g.setColour(red.withAlpha(0.07f)); g.fillRect(rr.withLeft(x0)); }
+                g.setGradientFill(juce::ColourGradient(juce::Colour(0xff16191d), 0, rr.getY(), juce::Colour(0xff101215), 0, rr.getBottom(), false));
+                g.fillRect(rr.withRight(x0).withTrimmedLeft(1));
+                g.setColour(juce::Colour(0xff15181c)); g.drawHorizontalLine(static_cast<int>(rr.getBottom()) - 1, 1, r.getWidth() - 1);
+                g.setColour(c); g.fillRoundedRectangle(juce::Rectangle<float>(10, rr.getY() + 6, 4, rr.getHeight() - 12), 2);
+                label(g, t.name, juce::Rectangle<int>(22, static_cast<int>(rr.getCentreY()) - 17, kHead - 134, 18), raj(13.5f), text);
+                label(g, t.sub, juce::Rectangle<int>(22, static_cast<int>(rr.getCentreY()) + 1, kHead - 134, 14), body(10.5f), dim);
+                // forma de onda / notas
+                const auto wc = live ? red : c;
+                if (!t.midi && (mask & (1 << t.slot)) && np > 0) {
+                    const float* pk = rc.peaksOf(t.slot);
+                    const double secPerPx = vs / w;
+                    const float mid = rr.getCentreY(), hh = rr.getHeight() * 0.42f;
+                    juce::Path p;
+                    for (int x = 0; x < static_cast<int>(w); ++x) {
+                        const int a = static_cast<int>(x * secPerPx * Recorder::kPeakRate), b = juce::jmax(a + 1, static_cast<int>((x + 1) * secPerPx * Recorder::kPeakRate));
+                        if (a >= np) break;
+                        float m = 0; for (int q = a; q < b && q < np; ++q) m = juce::jmax(m, pk[q]);
+                        const float hgt = juce::jmax(0.5f, juce::jmin(1.0f, std::sqrt(m)) * hh);
+                        p.addRectangle(x0 + static_cast<float>(x), mid - hgt, 1.0f, 2 * hgt);
+                    }
+                    g.setColour(wc.withAlpha(0.9f)); g.fillPath(p);
+                } else if (t.midi && (mask & (1 << Recorder::kMidi))) {
+                    const int ne = rc.numEvents();
+                    const float lh = (rr.getHeight() - 12) / 4.0f;
+                    for (int q = 0; q < ne; ++q) {
+                        const auto& ev = rc.event(q);
+                        const float x = x0 + static_cast<float>(ev.pos / rc.sampleRate() / vs) * w;
+                        const float y = rr.getY() + 6 + (3 - Recorder::lane(ev.note)) * lh;
+                        g.setColour(wc.withAlpha(0.45f + 0.55f * ev.vel)); g.fillRect(x, y, 4.0f, juce::jmax(2.0f, lh - 2));
+                    }
+                }
+            }
+            // cursor
+            const double pos = rc.seconds();
+            if (pos >= 0) {
+                const float x = x0 + static_cast<float>(pos / vs) * w;
+                const auto hc = recOn ? red : juce::Colour(0xfff2f5ff);
+                g.setColour(hc.withAlpha(0.3f)); g.fillRect(x - 3, static_cast<float>(kRuler), 6.0f, r.getHeight() - kRuler);
+                g.setColour(hc); g.fillRect(x - 1, 2.0f, 2.0f, r.getHeight() - 4);
+            }
+        }
+        void mouseDown(const juce::MouseEvent& ev) override {
+            if (ev.x <= kHead || owner->rec.getState() == Recorder::Recording || owner->rec.getState() == Recorder::CountIn) return;
+            seekTo(ev.x);
+        }
+        void mouseDrag(const juce::MouseEvent& ev) override { if (ev.x > kHead && owner->rec.getState() != Recorder::Recording && owner->rec.getState() != Recorder::CountIn) seekTo(ev.x); }
+        void seekTo(int x) {
+            const double s = (x - kHead) / static_cast<double>(getWidth() - kHead - 1) * viewSeconds();
+            owner->rec.seek(juce::jlimit(0.0, owner->rec.length(), s));
+            repaint(); owner->repaint(owner->lcdRect);
+        }
+    };
+
+    juce::Rectangle<int> takeRow(int r) const { return {takesRect.getX() + 12, takesRect.getY() + 36 + r * 38, takesRect.getWidth() - 24, 32}; }
+    juce::Rectangle<int> optRect(int k) const {
+        const int w = (expRect.getWidth() - 28 - 16) / 3;
+        return {expRect.getX() + 14 + k * (w + 8), expRect.getY() + 36, w, 42};
+    }
+    void layoutFormat() { f0.active = format == 0; f1.active = format == 1; f2.active = format == 2; for (auto* b : {&f0, &f1, &f2}) b->repaint(); }
+    juce::String exportHint() const {
+       #if JUCE_ANDROID || JUCE_IOS
+        return rec.curTake >= 0 ? u8("Toque em EXPORTAR e depois em COMPARTILHAR") : u8("Grave um take para exportar");
+       #else
+        return u8("Documentos › Nexus MDK1 › Exportados");
+       #endif
+    }
+    static juce::String timeText(double s) {
+        if (s < 0) s = 0;
+        const int ms = static_cast<int>(std::fmod(s, 1.0) * 1000.0), sec = static_cast<int>(s) % 60, mn = static_cast<int>(s) / 60;
+        return juce::String(mn).paddedLeft('0', 2) + ":" + juce::String(sec).paddedLeft('0', 2) + "." + juce::String(ms).paddedLeft('0', 3);
+    }
+    void stopAll() { rec.stop(); refresh(); }
+    void timerCallback() override {
+        meter[0] = juce::jmax(rec.takeMeter(true), meter[0] * 0.85f);
+        meter[1] = juce::jmax(rec.takeMeter(false), meter[1] * 0.85f);
+        const int st = rec.getState();
+        if (st != lastState) {   // a gravação/reprodução terminou sozinha
+            if ((lastState == Recorder::Recording || lastState == Recorder::CountIn) && st == Recorder::Idle) { rec.stop(); refresh(); }
+            lastState = st;
+        }
+        if (st != Recorder::Idle || ++slow % 15 == 0) { lanes.repaint(); repaint(transRect.getUnion(lcdRect)); }
+        repaint(lvlRect);
+        if (++freeTick % 300 == 0) updateFree();
+    }
+    void updateFree() {
+        auto d = Recorder::baseDir(); d.createDirectory();
+        const double bytes = static_cast<double>(d.getBytesFreeOnVolume());
+        const double perHour = rec.sampleRate() * 3.0 * 2.0 * 3.0 * 3600.0;   // mix + 2 faixas estéreo em 24 bits
+        freeText = bytes > 0 ? u8("Espaço livre: ") + juce::String(juce::roundToInt(bytes / perHour)) + " h" : juce::String();
+    }
+    void takeMenu(int i) {
+        juce::PopupMenu m;
+        const auto& t = rec.takes[static_cast<size_t>(i)];
+        m.addItem(1, t.fav ? u8("Tirar dos favoritos") : u8("★ Favoritar"));
+        m.addItem(2, u8("Renomear…"));
+        m.addSeparator();
+        m.addItem(3, u8("Apagar take"));
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(localAreaToGlobal(takesRect)), [this, i](int r) {
+            if (i >= static_cast<int>(rec.takes.size())) return;
+            if (r == 1) rec.setFav(i, !rec.takes[static_cast<size_t>(i)].fav);
+            else if (r == 2) {
+                auto* aw = new juce::AlertWindow(u8("Renomear take"), {}, juce::MessageBoxIconType::NoIcon);
+                aw->addTextEditor("n", rec.takes[static_cast<size_t>(i)].name);
+                aw->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey)); aw->addButton("Cancelar", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+                aw->enterModalState(true, juce::ModalCallbackFunction::create([this, aw, i](int res) {
+                    const auto n = aw->getTextEditorContents("n").trim();
+                    if (res == 1 && n.isNotEmpty()) rec.rename(i, n);
+                    refresh(); }), true);
+            } else if (r == 3) {
+                juce::AlertWindow::showOkCancelBox(juce::MessageBoxIconType::WarningIcon, u8("Apagar take"), u8("Apagar ") + rec.takes[static_cast<size_t>(i)].name + u8(" e as faixas dele?"),
+                    "Apagar", "Cancelar", this, juce::ModalCallbackFunction::create([this, i](int res) { if (res == 1) { rec.remove(i); refresh(); } }));
+            }
+            refresh();
+        });
+    }
+    void doExport() {
+        if (rec.curTake < 0) { status = u8("Grave ou escolha um take primeiro"); statusCol = amber; repaint(); return; }
+        if (!opt[0] && !opt[1] && !opt[2]) { status = u8("Marque o que exportar"); statusCol = amber; repaint(); return; }
+        status = u8("Exportando…"); statusCol = accent; bExport.setEnabled(false); repaint();
+        juce::Component::SafePointer<RecScreen> self(this);
+        rec.exportTake(rec.curTake, opt[0], opt[1], opt[2], format, [self](bool ok, juce::File dir, juce::Array<juce::File> files) {
+            if (self == nullptr) return;
+            self->bExport.setEnabled(true);
+            self->lastExport = files; self->lastDir = dir;
+            self->status = ok ? u8("Exportado: ") + juce::String(files.size()) + (files.size() == 1 ? " arquivo" : " arquivos") + u8(" ✓") : u8("Não foi possível exportar");
+            self->statusCol = ok ? juce::Colour(0xff2fe36a) : red;
+            self->repaint();
+           #if JUCE_ANDROID || JUCE_IOS
+            if (ok) self->share();
+           #endif
+        });
+    }
+    void share() {
+       #if JUCE_ANDROID || JUCE_IOS
+        if (lastExport.isEmpty()) { status = u8("Exporte primeiro, depois compartilhe"); statusCol = amber; repaint(); return; }
+        juce::Array<juce::URL> urls; for (auto& f : lastExport) urls.add(juce::URL(f));
+        shareBox = juce::ContentSharer::shareFilesScoped(urls, [](bool, const juce::String&) {});
+       #else
+        auto d = lastDir.isDirectory() ? lastDir : Recorder::exportDir();
+        d.createDirectory();
+        if (!lastExport.isEmpty()) lastExport.getFirst().revealToUser(); else d.startAsProcess();
+       #endif
+    }
+
+    Recorder& rec;
+    std::vector<Recorder::Track> tracks;
+    Lanes lanes;
+    struct IconBtn : public Button {
+        int kind = 0; std::function<bool()> lit;
+        IconBtn() : Button("") {}
+        void paintButton(juce::Graphics& g, bool over, bool down) override {
+            Button::paintButton(g, over, down);
+            const bool on = lit && lit();
+            auto c = getLocalBounds().toFloat().getCentre();
+            g.setColour(on ? juce::Colour(0xff2fe36a) : mdk::text);
+            juce::Path p;
+            if (kind == 0) { p.addRectangle(c.x - 9, c.y - 9, 3, 18); p.addTriangle(c.x + 9, c.y - 9, c.x + 9, c.y + 9, c.x - 5, c.y); }
+            else if (kind == 1) p.addTriangle(c.x - 7, c.y - 10, c.x - 7, c.y + 10, c.x + 10, c.y);
+            else p.addRectangle(c.x - 8, c.y - 8, 16, 16);
+            g.fillPath(p);
+            if (on) { g.setColour(juce::Colour(0xff2fe36a)); g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(1), 11, 1.4f); }
+        }
+    };
+    IconBtn bStart, bPlay, bStop;
+    Button bRec{"", Button::Flat}, bDn{u8("‹")}, bUp{u8("›")}, bShare{"COMPARTILHAR"}, bExport{"EXPORTAR"},
+           bPgUp{u8("‹")}, bPgDn{u8("›")}, f0, f1, f2;
+    Toggle tClick, tCount, tLoop;
+    Selector som;
+    juce::Rectangle<int> transRect, lcdRect, ctrlRect, takesRect, expRect, lvlRect;
+    bool opt[3] = {true, false, false};
+    int format = 0, takePage = 0, lastState = Recorder::Idle, slow = 0, freeTick = 0;
+    float meter[2] = {};
+    juce::String status, freeText;
+    juce::Colour statusCol = accent;
+    juce::Array<juce::File> lastExport;
+    juce::File lastDir;
+   #if JUCE_ANDROID || JUCE_IOS
+    juce::ScopedMessageBox shareBox;
+   #endif
+    static inline const juce::Colour red{0xffff3b4e};
+};
+
 class View : public juce::Component {
 public:
-    enum Page { PHx = 0, PMod, PKits, PMixer, PSetup };
-    View(Host& h) : host(h), e(h.engine), top(h), vol(h), hx(h), mod(h), mixer(h), setup(h, leds) {
+    enum Page { PHx = 0, PMod, PKits, PMixer, PRec, PSetup, kNav };
+    View(Host& h) : host(h), e(h.engine), top(h), vol(h), hx(h), mod(h), mixer(h), recs(h), setup(h, leds) {
         frame = img(BinaryData::moldura_jpg, BinaryData::moldura_jpgSize);
         ledMask = img(BinaryData::ledmask_png, BinaryData::ledmask_pngSize);
         leds.load(h.dataDir.getChildFile("led.xml"));
         accent = leds.colour;
         setup.onLedChanged = [this] { accent = leds.colour; repaint(); };
-        const juce::String nn[5] = {"MODO HX", u8("MÓDULO"), "KITS", "MIXER", "SETUP"};
-        for (int i = 0; i < 5; ++i) { nav[i].setButtonText(nn[i]); nav[i].idx = i; nav[i].owner = this; nav[i].onClick = [this, i] { go(i); }; addAndMakeVisible(nav[i]); }
-        for (auto* c : std::initializer_list<juce::Component*>{&top, &vol, &hx, &mod, &mixer, &setup, &master, &blend, &mics}) addChildComponent(c);
+        const juce::String nn[kNav] = {"MODO HX", u8("MÓDULO"), "KITS", "MIXER", "GRAVAR", "SETUP"};
+        for (int i = 0; i < kNav; ++i) { nav[i].setButtonText(nn[i]); nav[i].idx = i; nav[i].owner = this; nav[i].onClick = [this, i] { go(i); }; addAndMakeVisible(nav[i]); }
+        for (auto* c : std::initializer_list<juce::Component*>{&top, &vol, &hx, &mod, &mixer, &recs, &setup, &master, &blend, &mics}) addChildComponent(c);
         top.setVisible(true); master.setVisible(true); blend.setVisible(true); mics.setVisible(true);
         top.status = [this] {
             if (isHx(e)) return "TRIGGER IN " + juce::String(e.params.eadTrigInput.load() + 1) + u8(" · MIC IN ") + juce::String(e.params.eadMicInput.load() + 1)
@@ -1246,7 +1722,7 @@ public:
             else { e.params.mode = static_cast<int>(nexus::Mode::Module); e.params.activePads = nexus::kNumPads; }
         }
         page = p;
-        hx.setVisible(p == PHx); mod.setVisible(p == PMod); mixer.setVisible(p == PMixer); setup.setVisible(p == PSetup);
+        hx.setVisible(p == PHx); mod.setVisible(p == PMod); mixer.setVisible(p == PMixer); recs.setVisible(p == PRec); setup.setVisible(p == PSetup);
         vol.setVisible(p == PHx || p == PMod);
         buildVol();
         refreshAll();
@@ -1259,6 +1735,7 @@ public:
         if (hx.isVisible()) hx.refresh();
         if (mod.isVisible()) mod.refresh();
         if (mixer.isVisible()) mixer.refresh();
+        if (recs.isVisible()) recs.refresh();
         if (setup.isVisible()) setup.refresh();
         repaint();
     }
@@ -1325,12 +1802,12 @@ public:
           rowL(2, "MIDI", midiOn, accent, midiOn ? "ON" : "OFF"); }
     }
     void resized() override {
-        for (int i = 0; i < 5; ++i) nav[i].setBounds(62, 132 + i * 57 + (i >= 2 ? 22 : 0), 132, 48);
+        for (int i = 0; i < kNav; ++i) nav[i].setBounds(62, 132 + i * 57 + (i >= 2 ? 22 : 0), 132, 48);
         screen = {234, 132, 1204, 672};
         auto s = screen;
         top.setBounds(s.removeFromTop(48)); s.removeFromTop(10);
         if (vol.isVisible()) { vol.setBounds(s.removeFromBottom(118)); s.removeFromBottom(10); }
-        for (auto* c : std::initializer_list<juce::Component*>{&hx, &mod, &mixer, &setup}) c->setBounds(s);
+        for (auto* c : std::initializer_list<juce::Component*>{&hx, &mod, &mixer, &recs, &setup}) c->setBounds(s);
         rightRect = {1486, 120, 136, 530};
         master.setBounds(1522, 150, 64, 250);
         blend.setBounds(1490, 440, 128, 30);
@@ -1400,12 +1877,13 @@ private:
     nexus::Engine& e;
     LedSettings leds;
     juce::Image frame, ledMask;
-    NavBtn nav[5];
+    NavBtn nav[kNav];
     TopBar top;
     VolBar vol;
     HxScreen hx;
     ModScreen mod;
     MixerScreen mixer;
+    RecScreen recs;
     SetupScreen setup;
     Slider master, blend, mics;
     juce::Rectangle<int> screen, rightRect;
