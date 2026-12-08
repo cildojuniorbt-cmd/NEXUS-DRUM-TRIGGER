@@ -7,6 +7,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Testes do núcleo de áudio (não precisam de JUCE nem de placa de som)
 enable_testing()
 add_executable(test_core tests/test_core.cpp)
+if(MSVC)
+    target_link_options(test_core PRIVATE /STACK:16777216)   # muitos motores de teste na pilha
+else()
+    if(APPLE)
+        target_link_options(test_core PRIVATE -Wl,-stack_size,0x1000000)
+    endif()
+endif()
 add_test(NAME core COMMAND test_core)
 
 # App (JUCE)
