@@ -292,11 +292,20 @@ public:
         mix.add(theme::u8("Separação"), 0, 1, 0.01, "", 0.0, 2, [&p] { return p.bleedReject.load(); }, [&p](float v) { p.bleedReject = v; }, changed);
         mix.add(theme::u8("Acústico↔Kit"), 0, 1, 0.01, "", 0.5, 2, [&p] { return p.blend.load(); }, [&p](float v) { p.blend = v; }, changed);
         mix.add(theme::u8("Mics estéreo"), 0, 1.5, 0.01, "", 0.8, 2, [&p] { return p.acousticLevel.load(); }, [&p](float v) { p.acousticLevel = v; }, changed);
+        mix.add("Ganho mic", -12, 24, 0.5, " dB", 0.0, 1, [&p] { return p.micGainDb.load(); }, [&p](float v) { p.micGainDb = v; }, changed);
         mix.add("Largura", 0, 1.5, 0.01, "", 1.0, 2, [&p] { return p.stereoWidth.load(); }, [&p](float v) { p.stereoWidth = v; }, changed);
         mix.add(theme::u8("Eletrônico"), 0, 1.5, 0.01, "", 1.0, 2, [&p] { return p.electronicLevel.load(); }, [&p](float v) { p.electronicLevel = v; }, changed);
         mix.add("Volume geral", 0, 1.2, 0.01, "", 0.9, 2, [&p] { return p.master.load(); }, [&p](float v) { p.master = v; }, changed);
 
-        for (auto* c : std::initializer_list<Component*>{&visual, &det, &sound, &tune, &lib, &input, &eq, &comp, &reverb, &mix, &testBtn, &calibBtn, &clearBtn, &afBtn, &learnBtn, &trigBtn, &trigIn, &micDetBtn}) addAndMakeVisible(c);
+        for (auto* c : std::initializer_list<Component*>{&visual, &det, &sound, &tune, &lib, &input, &eq, &comp, &reverb, &mix, &testBtn, &calibBtn, &clearBtn, &afBtn, &learnBtn, &trigBtn, &trigIn, &micDetBtn, &micTypeBtn, &vStereoBtn}) addAndMakeVisible(c);
+        // Tipo de microfone: condensador ou dinâmico (o dinâmico ganha pré-amplificador +12 dB e brilho)
+        micTypeBtn.setTooltip(theme::u8("Condensador: som natural (ligue o phantom 48V na interface). Dinâmico: o app aplica um pré de +12 dB e um pouco de brilho."));
+        micTypeBtn.onClick = [this, changed] { engine.params.micType = engine.params.micType.load() == 0 ? 1 : 0; updateTrigUi(); changed(); };
+        // Estéreo virtual: com 1 microfone, abre o som em estéreo (a Largura passa a funcionar)
+        vStereoBtn.setButtonText(theme::u8("Estéreo virtual"));
+        vStereoBtn.setClickingTogglesState(true);
+        vStereoBtn.setTooltip(theme::u8("Com 1 microfone: espalha médios e agudos para os lados e mantém o grave no centro. Use o botão Largura para abrir mais."));
+        vStereoBtn.onClick = [this, changed] { engine.params.virtualStereo = vStereoBtn.getToggleState(); changed(); };
         // Trigger no bumbo (como o Yamaha EAD10): bumbo pelo trigger físico, microfone só para o som
         trigBtn.setButtonText(theme::u8("Trigger no bumbo"));
         trigBtn.setClickingTogglesState(true);
@@ -352,6 +361,8 @@ public:
         trigIn.setSelectedId(ti + 1, dontSendNotification);
         micDetBtn.setToggleState(engine.params.eadMicDetect.load(), dontSendNotification);
         trigIn.setEnabled(on); micDetBtn.setEnabled(on);
+        micTypeBtn.setButtonText(engine.params.micType.load() == 1 ? theme::u8("Mic: Dinâmico (+12 dB)") : theme::u8("Mic: Condensador"));
+        vStereoBtn.setToggleState(engine.params.virtualStereo.load(), dontSendNotification);
         const bool active = on && inputs >= 2;
         input.setCount(inputs, true, active ? jmin(ti, inputs - 1) : -1);
     }
@@ -381,7 +392,9 @@ public:
         auto right = r.removeFromRight(300); r.removeFromRight(10);
         input.setBounds(right.removeFromTop(150)); right.removeFromTop(10);
         { auto row = right.removeFromTop(30); trigBtn.setBounds(row.removeFromLeft(150).reduced(1, 0)); row.removeFromLeft(4); trigIn.setBounds(row); }
-        right.removeFromTop(4); micDetBtn.setBounds(right.removeFromTop(30).reduced(1, 0)); right.removeFromTop(10);
+        right.removeFromTop(4); micDetBtn.setBounds(right.removeFromTop(30).reduced(1, 0));
+        right.removeFromTop(4); { auto row = right.removeFromTop(30); micTypeBtn.setBounds(row.removeFromLeft(row.getWidth() / 2 + 20).reduced(1, 0)); row.removeFromLeft(4); vStereoBtn.setBounds(row.reduced(1, 0)); }
+        right.removeFromTop(10);
         det.setBounds(right.removeFromTop(350)); right.removeFromTop(10);
         lib.setBounds(right);
         auto D = r.removeFromBottom(140); r.removeFromBottom(8);
@@ -405,7 +418,7 @@ private:
     KnobCard eq, comp, reverb, mix;
     EqCurve curve;
     int selected = 0, learnTicks = 0, inputs = 2;
-    TextButton zoneBtn[nexus::kNumZones], testBtn, calibBtn, clearBtn, afBtn, learnBtn, trigBtn, micDetBtn;
+    TextButton zoneBtn[nexus::kNumZones], testBtn, calibBtn, clearBtn, afBtn, learnBtn, trigBtn, micDetBtn, micTypeBtn, vStereoBtn;
     ComboBox trigIn;
 };
 

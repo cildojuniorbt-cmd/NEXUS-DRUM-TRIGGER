@@ -284,7 +284,7 @@ int main() {
             auto c = silence(2); addHit(c[1], 4800, 0.9f, 90.0f);
             Run r = run(*e, c);
             CHECK(r.outPeak < 0.0005f && zoneHits(*e, 0) == 1, "EAD+trigger: o sinal do trigger não aparece no som acústico");
-            auto e2 = mk(false); e2->params.electronicLevel = 0.0f; e2->params.acousticLevel = 1.0f; e2->params.stereoWidth = 1.0f;
+            auto e2 = mk(false); e2->params.electronicLevel = 0.0f; e2->params.acousticLevel = 1.0f; e2->params.stereoWidth = 1.0f; e2->params.virtualStereo = false;
             auto c2 = silence(2); for (size_t i = 0; i < N; ++i) c2[0][i] = 0.002f * std::sin(0.05f * static_cast<float>(i));
             Run r2 = run(*e2, c2);
             CHECK(r2.peakL > 0.0015f && std::fabs(r2.peakL - r2.peakR) < 0.0001f, "EAD+trigger com 2 entradas: microfone mono no centro (E = D)");
@@ -318,6 +318,41 @@ int main() {
             unsigned all = 0; for (int z = 0; z < kNumZones; ++z) all += zoneHits(*e, z);
             CHECK(all >= 1 && r.finite, "EAD+trigger com 1 entrada: volta ao reconhecimento pelo microfone");
         }
+    }
+    // ---------------- Microfone: estéreo virtual e tipo (condensador / dinâmico)
+    {
+        auto noiseBuf = [&](size_t n, float amp) { std::vector<float> v(n); uint32_t r = 99u; for (auto& x : v) { r = r * 1664525u + 1013904223u; x = amp * ((static_cast<float>((r >> 8) & 0xFFFF) / 32768.0f) - 1.0f); } return v; };
+        auto render = [&](Engine& e, const Chans& ch, std::vector<float>& L, std::vector<float>& R) {
+            const size_t n = ch[0].size(); L.assign(n, 0.0f); R.assign(n, 0.0f);
+            std::vector<const float*> ptr(ch.size());
+            for (size_t i = 0; i < n; i += 128) { const int m = static_cast<int>(std::min<size_t>(128, n - i)); for (size_t c = 0; c < ch.size(); ++c) ptr[c] = ch[c].data() + i; e.processBlock(ptr.data(), static_cast<int>(ch.size()), L.data() + i, R.data() + i, m); }
+        };
+        auto mkMic = [&](bool vs, float width, int type) {
+            auto e = std::make_unique<Engine>(); setup(*e); e->params.mode = static_cast<int>(Mode::Hybrid);
+            e->params.eadKickTrigger = true; e->params.eadTrigInput = 1; e->params.compOn = false; e->params.reverbWet = 0.0f;
+            e->params.electronicLevel = 0.0f; e->params.acousticLevel = 1.0f; e->params.master = 1.0f;
+            e->params.virtualStereo = vs; e->params.stereoWidth = width; e->params.micType = type;
+            return e;
+        };
+        Chans c = silence(2, 48000); c[0] = noiseBuf(48000, 0.05f);
+        std::vector<float> L1, R1, L0, R0, Lw, Rw;
+        { auto e = mkMic(true, 1.0f, 0); render(*e, c, L1, R1); }
+        { auto e = mkMic(false, 1.0f, 0); render(*e, c, L0, R0); }
+        { auto e = mkMic(true, 0.0f, 0); render(*e, c, Lw, Rw); }
+        double diff = 0, energy = 0, monoErr = 0, w0 = 0;
+        for (size_t i = 4800; i < 48000; ++i) {
+            diff += std::fabs(L1[i] - R1[i]); energy += std::fabs(L1[i]);
+            monoErr += std::fabs(0.5 * (L1[i] + R1[i]) - L0[i]);
+            w0 += std::fabs(Lw[i] - Rw[i]);
+        }
+        CHECK(diff > 0.2 * energy, "estéreo virtual: 1 microfone vira estéreo (E diferente de D)");
+        CHECK(monoErr < 0.02 * energy, "estéreo virtual: somando E+D volta o som original (compatível com mono)");
+        CHECK(w0 < 1e-6, "estéreo virtual com Largura 0 = mono");
+        std::vector<float> Ld, Rd;
+        { auto e = mkMic(false, 1.0f, 1); render(*e, c, Ld, Rd); }
+        double ec = 0, ed = 0; for (size_t i = 4800; i < 48000; ++i) { ec += L0[i] * L0[i]; ed += Ld[i] * Ld[i]; }
+        const double gainDb = 10.0 * std::log10(ed / std::max(ec, 1e-12));
+        CHECK(gainDb > 10.0 && gainDb < 18.0, "microfone dinâmico: pré-amplificador deixa o som ~12 dB mais forte");
     }
     { // mistura acústico <-> kit
         auto peakWith = [&](float blend) {

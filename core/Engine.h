@@ -3,6 +3,7 @@
 #include "Sounds.h"
 #include "Spectral.h"
 #include "Aec.h"
+#include "MicTools.h"
 #include "Trigger.h"
 #include <array>
 #include <atomic>
@@ -90,6 +91,9 @@ struct EngineParams {
     std::atomic<bool> eadKickTrigger{false};
     std::atomic<int> eadTrigInput{1};        // entrada do trigger (0 = entrada 1; padrão: entrada 2)
     std::atomic<bool> eadMicDetect{false};   // também reconhecer as outras peças pelo microfone (o bumbo vem só do trigger)
+    std::atomic<int> micType{0};             // 0 = condensador, 1 = dinâmico (ganha pré-amplificador +12 dB e brilho)
+    std::atomic<float> micGainDb{0.0f};      // ganho extra do microfone (-12..+24 dB)
+    std::atomic<bool> virtualStereo{true};   // 1 microfone só: cria estéreo virtual (a Largura passa a funcionar)
     std::atomic<int> previewSound{-1};
 
     EngineParams() {
@@ -152,7 +156,7 @@ public:
         fs = sampleRate;
         bank.build(fs);
         for (int i = 0; i < kNumPads; ++i) { det[i].prepare(fs); det[i].setRecentWindowMs(12.0f); }
-        sdet.prepare(fs); kdet.prepare(fs); aec[0].prepare(1024); aec[1].prepare(1024); prevOut = 0.0f;
+        sdet.prepare(fs); kdet.prepare(fs); micVoice[0].prepare(fs); micVoice[1].prepare(fs); vstereo.prepare(fs); aec[0].prepare(1024); aec[1].prepare(1024); prevOut = 0.0f;
         for (auto& h : zoneHold) h = 0;
         calSeen = -1; calN = 0;
         eq.prepare(fs); for (auto& q : chEq) q.prepare(fs); for (auto& v : chEqSet) v[0] = v[1] = v[2] = 0.0f; comp.prepare(fs); reverb.prepare(fs); meq.prepare(fs); mcomp.prepare(fs); delay.prepare(fs);
@@ -182,6 +186,9 @@ public:
             for (int c = micA + 1; c < nIn; ++c) if (c != trigIn) { micB = c; break; }
         }
         if (kickTrig) kdet.configure(settingsOf(params.zone[0]));
+        const bool monoMic = micB == micA;
+        const bool vStereo = hybrid && monoMic && params.virtualStereo.load();
+        if (hybrid) { const int mt = params.micType.load(); const float mg = params.micGainDb.load(); micVoice[0].configure(mt, mg); micVoice[1].configure(mt, mg); }
 
         const int active = std::min(kNumPads, std::max(1, params.activePads.load()));
         int chan[kNumPads];
@@ -261,6 +268,14 @@ public:
                     if (std::fabs(x[c]) > 0.03f) { status.learnedInput.store(c); params.learn.store(false); break; }
             }
             if (aecOn) { x[micA] = aec[0].process(prevOut, x[micA], true); if (micB != micA) x[micB] = aec[1].process(prevOut, x[micB], true); }
+            // microfone: o som acústico passa pelo tipo de mic (pré + EQ); a detecção recebe só o ganho
+            float micSndA = 0.0f, micSndB = 0.0f;
+            if (hybrid) {
+                micSndA = micVoice[0].process(x[micA]);
+                micSndB = micB != micA ? micVoice[1].process(x[micB]) : micSndA;
+                const float g = micVoice[0].gainLin();
+                x[micA] *= g; if (micB != micA) x[micB] *= g;
+            }
 
             // 1) detecção
             if (hybrid) {
@@ -303,10 +318,14 @@ public:
             // 3) microfones acústicos (só na aba EAD): Mic 1 = esquerda, Mic 2 = direita
             float aL = 0.0f, aR = 0.0f;
             if (hybrid) {
-                const float l = x[micA] * acLvl;
-                const float r = x[micB] * acLvl;
-                const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * width;
-                aL = mid + side; aR = mid - side;
+                if (vStereo) {
+                    vstereo.process(micSndA * acLvl, width, aL, aR);   // 1 microfone -> estéreo virtual
+                } else {
+                    const float l = micSndA * acLvl;
+                    const float r = micSndB * acLvl;
+                    const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * width;
+                    aL = mid + side; aR = mid - side;
+                }
                 eq.process(aL, aR);
                 if (compOn) { comp.process(aL, aR); gr = comp.gainReductionDb(); }
             }
@@ -466,6 +485,8 @@ private:
     TriggerDetector det[kNumPads];
     SpectralDetector sdet;
     TriggerDetector kdet;                   // trigger do bumbo no modo EAD com trigger
+    MicVoicing micVoice[2];                 // tipo de microfone (condensador / dinâmico com pré)
+    VirtualStereo vstereo;                  // estéreo virtual para 1 microfone
     bool kickTrig = false, micDetect = true;
     EchoCanceller aec[2];
     float prevOut = 0.0f;
