@@ -103,6 +103,22 @@ struct EngineParams {
     std::atomic<float> ohLevel{1.0f};         // Bypass (EAD/HX): sai só o som acústico cru do microfone, sem sons nem efeitos
     std::atomic<int> previewSound{-1};
 
+    // ---- Mixagem profissional
+    // Alinhamento entre o microfone e os sons do kit (Modo HX): + atrasa o microfone, − atrasa os sons
+    std::atomic<float> alignMs{0.0f};
+    std::atomic<bool> micInvert{false};      // inverte a fase do microfone
+    std::atomic<bool> autoAlign{false};      // mede sozinho nas próximas batidas do bumbo
+    std::atomic<int> reverbType{1};          // 0 estúdio, 1 sala, 2 salão, 3 igreja, 4 plate
+    std::atomic<float> acTransAttack{0.0f}, acTransSustain{0.0f};   // ataque / sustentação do microfone (-1..1)
+    std::atomic<float> kitTransAttack{0.0f}, kitTransSustain{0.0f}; // idem para os sons do kit
+    std::atomic<float> acSatDb{0.0f};        // saturação do microfone (0..12 dB)
+    std::atomic<float> masterSatDb{0.0f};    // saturação do mix (0..12 dB)
+    std::atomic<float> compMix{1.0f};        // compressão paralela do microfone (0 = sem, 1 = toda)
+    std::atomic<float> mCompMix{1.0f};       // compressão paralela do mix
+    std::atomic<bool> limiterOn{true};
+    std::atomic<float> limiterCeilDb{-0.3f};
+    std::atomic<int> mixPreset{-1};          // mixagem pronta escolhida (-1 = personalizada)
+
     EngineParams() {
         for (auto& z : profile) for (auto& v : z) v = 0.0f;
         // módulo: bumbo, caixa, tom 1-3, surdo 1-2, chimbal, ataque 1-2, splash 1, stack, splash 2, ataque 3, china, condução
@@ -139,6 +155,10 @@ struct EngineStatus {
     std::atomic<int> calibDone{-1};      // última zona calibrada (para a interface avisar)
     std::atomic<int> learnedInput{-1};   // entrada em que a batida foi ouvida (modo Aprender)
     std::atomic<int> learnedZone{-1};    // peça reconhecida (modo Aprender, EAD)
+    std::atomic<int> alignHits{0};       // batidas medidas no alinhamento automático
+    std::atomic<float> alignResultMs{0.0f};
+    std::atomic<unsigned> alignDone{0};  // muda quando um alinhamento automático termina
+    std::atomic<float> limiterDb{0.0f};  // redução do limitador
     // fila de batidas para a saída MIDI (1 produtor = áudio, 1 consumidor = thread MIDI)
     struct HitEvent { int idx = 0; bool zone = false; float vel = 0.0f; };
     HitEvent hitQueue[64];
@@ -187,6 +207,10 @@ public:
         for (auto& h : zoneHold) h = 0;
         calSeen = -1; calN = 0;
         eq.prepare(fs); for (auto& q : chEq) q.prepare(fs); for (auto& v : chEqSet) v[0] = v[1] = v[2] = 0.0f; comp.prepare(fs); reverb.prepare(fs); meq.prepare(fs); mcomp.prepare(fs); delay.prepare(fs);
+        acTs.prepare(fs); kitTs.prepare(fs); limiter.prepare(fs, 1.0f);
+        comp.setSidechainHz(60.0f); mcomp.setSidechainHz(90.0f);
+        micDelay[0].assign(static_cast<size_t>(fs * 0.032) + 4, 0.0f); micDelay[1] = micDelay[0]; mdPos = 0;
+        alnBuf.assign(8192, 0.0f); alnPos = 0; alnLp = 0.0f; alnPending = -1; alnN = 0; alnSum = 0.0; clock = 0;
         for (auto& v : voices) v = Voice{};
         voiceCounter = 0;
         outMeter = 0.0f;
@@ -248,11 +272,27 @@ public:
         const float bleed = params.bleedReject.load();
         eq.set(params.eqLowDb.load(), params.eqMidDb.load(), params.eqHighDb.load());
         comp.set(params.compThresholdDb.load(), params.compRatio.load(), params.compAttackMs.load(),
-                 params.compReleaseMs.load(), params.compMakeupDb.load());
+                 params.compReleaseMs.load(), params.compMakeupDb.load(), params.compMix.load());
+        reverb.setType(params.reverbType.load());
         reverb.set(params.reverbRoom.load(), params.reverbDamp.load(), params.reverbWet.load());
+        acTs.set(params.acTransAttack.load(), params.acTransSustain.load());
+        kitTs.set(params.kitTransAttack.load(), params.kitTransSustain.load());
+        acSat.set(params.acSatDb.load(), 1.0f);
+        mSat.set(params.masterSatDb.load(), 1.0f);
+        const bool limOn = params.limiterOn.load();
+        limiter.set(std::min(0.0f, std::max(-6.0f, params.limiterCeilDb.load())));
+        {   // alinhamento: + atrasa o microfone, − atrasa os sons do kit
+            const float am = hybrid ? std::min(20.0f, std::max(-15.0f, params.alignMs.load())) : 0.0f;
+            micDelaySamp = am > 0.0f ? std::min(static_cast<int>(micDelay[0].size()) - 2, static_cast<int>(am * 0.001f * static_cast<float>(fs))) : 0;
+            voiceDelaySamp = am < 0.0f ? static_cast<int>(-am * 0.001f * static_cast<float>(fs)) : 0;
+        }
+        const float micPol = (hybrid && params.micInvert.load()) ? -1.0f : 1.0f;
+        const bool aligning = hybrid && kickTrig && params.autoAlign.load();
+        if (aligning && !wasAligning) { alnN = 0; alnSum = 0.0; alnPending = -1; status.alignHits.store(0); }
+        wasAligning = aligning;
         const bool mEqOn = params.mEqOn.load(), mCompOn = params.mCompOn.load();
         meq.set(params.mEqLowDb.load(), params.mEqMidDb.load(), params.mEqHighDb.load());
-        mcomp.set(params.mCompThresholdDb.load(), params.mCompRatio.load(), params.mCompAttackMs.load(), params.mCompReleaseMs.load(), params.mCompMakeupDb.load());
+        mcomp.set(params.mCompThresholdDb.load(), params.mCompRatio.load(), params.mCompAttackMs.load(), params.mCompReleaseMs.load(), params.mCompMakeupDb.load(), params.mCompMix.load());
         delay.set(params.delayMs.load(), params.delayFeedback.load(), params.delayMix.load());
         for (int c = 0; c < kChannels; ++c) {
             const PadParams& cp = c < kNumPads ? params.pad[c] : params.zone[c - kNumPads];
@@ -308,8 +348,20 @@ public:
             // microfone: o som acústico passa pelo tipo de mic (pré + EQ); a detecção recebe só o ganho
             float micSndA = 0.0f, micSndB = 0.0f;
             if (hybrid) {
-                micSndA = micVoice[0].process(x[micA]);
-                micSndB = micB != micA ? micVoice[1].process(x[micB]) : micSndA;
+                micSndA = micVoice[0].process(x[micA]) * micPol;
+                micSndB = micB != micA ? micVoice[1].process(x[micB]) * micPol : micSndA;
+                if (micDelaySamp > 0) {   // alinhamento: o microfone espera o som do kit
+                    const int sz = static_cast<int>(micDelay[0].size());
+                    micDelay[0][static_cast<size_t>(mdPos)] = micSndA; micDelay[1][static_cast<size_t>(mdPos)] = micSndB;
+                    const int rp = (mdPos - micDelaySamp + sz) % sz;
+                    micSndA = micDelay[0][static_cast<size_t>(rp)]; micSndB = micDelay[1][static_cast<size_t>(rp)];
+                    mdPos = (mdPos + 1) % sz;
+                }
+                if (aligning) {   // guarda o grave do microfone para achar quando o bumbo chegou nele
+                    alnLp += 0.02f * (std::fabs(x[micA]) - alnLp);
+                    alnBuf[static_cast<size_t>(alnPos)] = alnLp; alnPos = (alnPos + 1) & 8191;
+                    if (alnPending >= 0 && static_cast<long long>(clock) + i >= alnPending + static_cast<long long>(0.03 * fs)) measureAlign(static_cast<long long>(clock) + i);
+                }
                 const float g = micVoice[0].gainLin();
                 x[micA] *= g; if (micB != micA) x[micB] *= g;
             }
@@ -322,6 +374,7 @@ public:
                 if (kickTrig) { // bumbo pelo trigger físico (a força vem do pico do trigger)
                     const TriggerEvent ev = kdet.process(x[trigIn]);
                     if (ev.fired) {
+                        if (aligning && alnPending < 0) alnPending = static_cast<long long>(clock) + i;
                         if (params.learn.load() && params.calibZone.load() < 0) { status.learnedZone.store(0); params.learn.store(false); }
                         fire(params.zone[0], 0, ev.velocity);
                     }
@@ -356,6 +409,8 @@ public:
                 dyL += l * chDly[c]; dyR += r * chDly[c];
             }
 
+            if (kitTs.active()) kitTs.process(eL, eR);
+
             // 3) microfones acústicos (só na aba EAD): Mic 1 = esquerda, Mic 2 = direita
             float aL = 0.0f, aR = 0.0f;
             if (hybrid) {
@@ -368,7 +423,9 @@ public:
                     aL = mid + side; aR = mid - side;
                 }
                 eq.process(aL, aR);
+                if (acTs.active()) acTs.process(aL, aR);
                 if (compOn) { comp.process(aL, aR); gr = comp.gainReductionDb(); }
+                if (acSat.active()) acSat.process(aL, aR);
             }
             else if (ohModule) { // módulo com overheads: som real do chimbal e pratos (par estéreo)
                 aL = x[ohL] * ohLvl; aR = x[ohR] * ohLvl;
@@ -386,11 +443,14 @@ public:
             L += wL + xL; R += wR + xR;
             if (mEqOn) meq.process(L, R);
             if (mCompOn) mcomp.process(L, R);
-            L = softLimit(L * master);
-            R = softLimit(R * master);
+            if (mSat.active()) mSat.process(L, R);
             // saídas independentes (sem reverb): 1 -> L, 2 -> R, 3..8 -> canais extras
-            L = softLimit(L + softLimit(bus[0] * elec * master));
-            R = softLimit(R + softLimit(bus[1] * elec * master));
+            L = L * master + softLimit(bus[0] * elec * master);
+            R = R * master + softLimit(bus[1] * elec * master);
+            if (limOn) {   // limitador com antecipação: segura os picos sem distorcer
+                limiter.process(L, R);
+                L = std::min(1.0f, std::max(-1.0f, L)); R = std::min(1.0f, std::max(-1.0f, R));
+            } else { L = softLimit(L); R = softLimit(R); }
             if (extra) for (int k = 2; k < kMaxOutputs; ++k) if (extra[k - 2]) extra[k - 2][i] = softLimit(bus[k] * elec * master);
             if (bypassOn) { // Bypass: só o microfone cru, no centro (ou o par estéreo real), com o volume geral
                 const float l = x[micA], r = x[micB];
@@ -422,6 +482,8 @@ public:
         for (int c = 0; c < kMaxInputs; ++c) status.inputLevel[c].store(inPeak[c], std::memory_order_relaxed);
         status.outputLevel.store(outMeter, std::memory_order_relaxed);
         status.gainReductionDb.store(gr, std::memory_order_relaxed);
+        status.limiterDb.store(limiter.reductionDb(), std::memory_order_relaxed);
+        clock += static_cast<unsigned long long>(n);
     }
 
 private:
@@ -440,6 +502,7 @@ private:
         int choke = 0, route = 0, owner = 0;
         float fade = 1.0f, fadeStep = 0.0f; // fadeStep>0: em fade-out
         unsigned long long age = 0;
+        int wait = 0;                       // alinhamento: espera antes de começar
         bool active = false;
     };
 
@@ -530,11 +593,13 @@ private:
         slot->route = route; slot->owner = std::min(kChannels - 1, std::max(0, owner));
         if (route > 0) { slot->gainL = slot->gainR = gain; }
         slot->choke = s.chokeGroup; slot->fade = 1.0f; slot->fadeStep = 0.0f; slot->age = ++voiceCounter; slot->active = true;
+        slot->wait = owner >= kNumPads ? voiceDelaySamp : 0;   // alinhamento (Modo HX)
     }
 
     inline void renderVoices(float* L, float* R, float* bus) {
         for (auto& v : voices) {
             if (!v.active) continue;
+            if (v.wait > 0) { --v.wait; continue; }
             const size_t i0 = static_cast<size_t>(v.pos);
             if (i0 + 1 >= v.len) { v.active = false; continue; }
             const float fr = static_cast<float>(v.pos - static_cast<double>(i0));
@@ -562,6 +627,33 @@ private:
     int calSeen = -1, calN = 0;
     float calSum[kBands] = {};
     int curSample = 0;
+    // mixagem profissional
+    TransientShaper acTs, kitTs; Saturator acSat, mSat; Limiter limiter;
+    std::vector<float> micDelay[2]; int mdPos = 0, micDelaySamp = 0, voiceDelaySamp = 0;
+    std::vector<float> alnBuf; int alnPos = 0; float alnLp = 0.0f; long long alnPending = -1; int alnN = 0; double alnSum = 0.0; bool wasAligning = false;
+    unsigned long long clock = 0;
+    void measureAlign(long long now) {
+        // janela: de 20 ms antes até 30 ms depois do disparo do trigger
+        const long long fire = alnPending; alnPending = -1;
+        const int pre = static_cast<int>(0.02 * fs), post = static_cast<int>(0.03 * fs);
+        const long long back = now - (fire - pre);           // quantas amostras atrás está o início da janela
+        if (back <= 0 || back + 1 >= 8192) return;
+        float pk = 0.0f;
+        for (long long k = 0; k <= pre + post; ++k) pk = std::max(pk, alnBuf[static_cast<size_t>((alnPos - back + k) & 8191)]);
+        if (pk < 0.003f) return;   // microfone sem sinal do bumbo
+        long long onset = -1;
+        for (long long k = 0; k <= pre + post; ++k) if (alnBuf[static_cast<size_t>((alnPos - back + k) & 8191)] >= 0.3f * pk) { onset = k; break; }
+        if (onset < 0) return;
+        const double diff = static_cast<double>(pre - onset);   // >0: o microfone ouviu antes do disparo
+        alnSum += diff; ++alnN; status.alignHits.store(alnN);
+        if (alnN >= 6) {
+            const float ms = static_cast<float>(alnSum / alnN * 1000.0 / fs);
+            params.alignMs.store(std::min(15.0f, std::max(-15.0f, ms)));
+            status.alignResultMs.store(ms);
+            status.alignDone.fetch_add(1u);
+            params.autoAlign.store(false);
+        }
+    }
     Eq3 eq; Compressor comp; Reverb reverb;
     Eq3 chEq[kChannels];
     bool chEqOn[kChannels] = {};

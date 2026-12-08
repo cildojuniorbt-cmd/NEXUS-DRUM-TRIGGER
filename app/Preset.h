@@ -45,6 +45,11 @@ inline std::vector<ParamEntry> makeParamTable(nexus::EngineParams& p) {
     F("eqLow", p.eqLowDb); F("eqMid", p.eqMidDb); F("eqHigh", p.eqHighDb);
     F("compThr", p.compThresholdDb); F("compRatio", p.compRatio); F("compAtt", p.compAttackMs);
     F("compRel", p.compReleaseMs); F("compMakeup", p.compMakeupDb); B("compOn", p.compOn);
+    // mixagem profissional
+    F("alignMs", p.alignMs); B("micInvert", p.micInvert); I("revType", p.reverbType);
+    F("acTrAtt", p.acTransAttack); F("acTrSus", p.acTransSustain); F("kitTrAtt", p.kitTransAttack); F("kitTrSus", p.kitTransSustain);
+    F("acSat", p.acSatDb); F("mSat", p.masterSatDb); F("compMix", p.compMix); F("mCompMix", p.mCompMix);
+    B("limOn", p.limiterOn); F("limCeil", p.limiterCeilDb); I("mixPreset", p.mixPreset);
     return t;
 }
 

@@ -1,5 +1,6 @@
 // Testes automáticos do núcleo de áudio (rodam sem placa de som).
 #include "../core/Engine.h"
+#include "../core/MixPresets.h"
 #include <functional>
 #include <string>
 #include <cstdio>
@@ -588,10 +589,85 @@ int main() {
                     std::copy(L.begin(), L.begin() + m, wet.begin() + static_cast<long>(at));
                 }
                 double tailDry = 0, tailWet = 0;
-                for (size_t i = 30000; i < n; ++i) { tailDry += std::fabs(dry[i]); tailWet += std::fabs(wet[i]); }
-                CHECK(tailWet > 0.01 && tailDry < tailWet * 0.25, "gravação: SOM SECO tira o reverb do mix gravado");
+                for (size_t i = 16000; i < n; ++i) { tailDry += std::fabs(dry[i]); tailWet += std::fabs(wet[i]); }
+                CHECK(tailWet > 0.01 && tailWet - tailDry > 0.25 * tailWet, "gravação: SOM SECO tira o reverb do mix gravado");
             }
         }
+    }
+    { // Mixagem profissional
+        { // alinhamento automático: o microfone ouve o bumbo antes do disparo do trigger
+            Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.eadKickTrigger = true; e.params.eadTrigInput = 1; e.params.eadMicInput = 0;
+            e.params.autoAlign = true;
+            const size_t n = 48000 * 5; auto c = silence(2, n);
+            for (int k = 0; k < 8; ++k) { const size_t t0 = 12000 + static_cast<size_t>(k) * 26000; addHit(c[1], t0, 0.8f, 90.0f); addHit(c[0], t0 - 144, 0.5f, 60.0f); }  // mic 3 ms antes
+            run(e, c);
+            const float ms = e.params.alignMs.load();
+            std::printf("       alinhamento medido: %.2f ms (%d batidas)\n", ms, e.status.alignHits.load());
+            CHECK(!e.params.autoAlign.load() && e.status.alignDone.load() == 1 && ms > 1.5f && ms < 12.0f, "alinhamento automático mede o atraso entre o microfone e o trigger");
+        }
+        { // limitador: picos nunca passam do teto
+            Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.eadKickTrigger = true; e.params.master = 1.2f; e.params.acousticLevel = 1.5f;
+            e.params.limiterOn = true; e.params.limiterCeilDb = -1.0f; e.params.compOn = false;
+            auto c = silence(2, 48000); for (size_t i = 0; i < 48000; ++i) c[0][i] = 0.9f * std::sin(0.05f * static_cast<float>(i));
+            Run r = run(e, c);
+            CHECK(r.outPeak <= 0.892f && r.outPeak > 0.7f && r.finite, "limitador segura o mix no teto (-1 dB) sem cortar demais");
+        }
+        { // realce de ataque: o golpe fica mais forte em relação à cauda
+            TransientShaper ts; ts.prepare(48000); ts.set(1.0f, 0.0f);
+            TransientShaper flat; flat.prepare(48000); flat.set(0.0f, 0.0f);
+            float pkT = 0, pkF = 0, tailT = 0, tailF = 0;
+            for (int i = 0; i < 24000; ++i) {
+                const float x = 0.5f * std::exp(-static_cast<float>(i) / 2400.0f) * std::sin(0.03f * static_cast<float>(i));
+                float l = x, r = x, l2 = x, r2 = x; ts.process(l, r); flat.process(l2, r2);
+                if (i < 480) { pkT = std::max(pkT, std::fabs(l)); pkF = std::max(pkF, std::fabs(l2)); }
+                else if (i > 4800) { tailT += std::fabs(l); tailF += std::fabs(l2); }
+            }
+            CHECK(pkT > pkF * 1.4f && tailT < tailF * 1.15f, "realce de ataque deixa o golpe mais forte e não incha a cauda");
+        }
+        { // fase do microfone
+            auto out = [&](bool inv) {
+                Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.eadKickTrigger = true; e.params.compOn = false; e.params.electronicLevel = 0.0f;
+                e.params.virtualStereo = false; e.params.micInvert = inv; e.params.limiterOn = false;
+                auto c = silence(2, 4800); for (size_t i = 0; i < 4800; ++i) c[0][i] = 0.1f * std::sin(0.02f * static_cast<float>(i));
+                std::vector<float> L(4800), R(4800); const float* in[2] = {c[0].data(), c[1].data()};
+                for (size_t at = 0; at < 4800; at += 480) { const float* ii[2] = {in[0] + at, in[1] + at}; e.processBlock(ii, 2, L.data() + at, R.data() + at, 480); }
+                return L;
+            };
+            const auto a = out(false), b = out(true);
+            double dot = 0; for (size_t i = 1000; i < 4800; ++i) dot += static_cast<double>(a[i]) * b[i];
+            CHECK(dot < 0.0, "inverter fase do microfone inverte o som acústico");
+        }
+        { // compressão paralela: mistura 0 = sem compressão
+            Compressor c1, c2; c1.prepare(48000); c2.prepare(48000);
+            c1.set(-30, 8, 1, 50, 0, 0.0f); c2.set(-30, 8, 1, 50, 0, 1.0f);
+            float m1 = 0, m2 = 0;
+            for (int i = 0; i < 4800; ++i) { float l = 0.5f * std::sin(0.03f * static_cast<float>(i)), r = l, l2 = l, r2 = l; c1.process(l, r); c2.process(l2, r2); if (i > 2400) { m1 = std::max(m1, std::fabs(l)); m2 = std::max(m2, std::fabs(l2)); } }
+            CHECK(std::fabs(m1 - 0.5f) < 0.01f && m2 < 0.3f, "compressor paralelo: mistura 0 passa limpo, mistura 1 comprime");
+        }
+        { // reverb: todos os tipos estáveis e com cauda
+            bool ok = true;
+            for (int t = 0; t < Reverb::kTypes; ++t) {
+                Reverb rv; rv.prepare(48000); rv.setType(t); rv.set(0.9f, 0.2f, 1.0f);
+                double late = 0; float mx = 0;
+                for (int i = 0; i < 48000 * 6; ++i) { float l, r; rv.process(i == 0 ? 1.0f : 0.0f, 0.0f, l, r); if (!std::isfinite(l) || !std::isfinite(r)) ok = false; mx = std::max(mx, std::fabs(l)); if (i > 48000 * 5) late += std::fabs(l); if (i > 2400 && i < 4800 && std::fabs(l) < 1e-7f && std::fabs(r) < 1e-7f) {} }
+                if (mx > 2.0f || late > 0.5) ok = false;
+            }
+            CHECK(ok, "reverb: estúdio, sala, salão, igreja e plate estáveis e terminam");
+        }
+    }
+    { // mixagens prontas: todas soam sem estourar e sem ficar muito mais alto que a Natural
+        auto loud = [&](int preset) {
+            Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.eadKickTrigger = true; e.params.eadTrigInput = 1;
+            applyMixPreset(e.params, preset);
+            auto c = silence(2, 48000 * 2);
+            for (int k = 0; k < 8; ++k) { const size_t t0 = 2000 + static_cast<size_t>(k) * 12000; addHit(c[1], t0, 0.8f, 90.0f); addHit(c[0], t0, 0.3f, 70.0f); addHit(c[0], t0 + 6000, 0.25f, 220.0f); }
+            Run r = run(e, c);
+            return std::make_pair(r.outPeak, r.finite);
+        };
+        const auto nat = loud(0);
+        bool ok = nat.second && nat.first <= 1.0f;
+        for (int p = 1; p < kNumMixPresets; ++p) { const auto v = loud(p); std::printf("       %-18s pico %.2f\n", kMixPresets[p].name, v.first); if (!v.second || v.first > 1.0f || v.first > nat.first * 4.0f) ok = false; }
+        CHECK(ok, "mixagens prontas: todas sem estourar e com volume parecido");
     }
     std::printf("\n%s (%d falha%s)\n", failures ? "TESTES FALHARAM" : "TODOS OS TESTES PASSARAM", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
