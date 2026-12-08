@@ -669,6 +669,19 @@ int main() {
         for (int p = 1; p < kNumMixPresets; ++p) { const auto v = loud(p); std::printf("       %-18s pico %.2f\n", kMixPresets[p].name, v.first); if (!v.second || v.first > 1.0f || v.first > nat.first * 4.0f) ok = false; }
         CHECK(ok, "mixagens prontas: todas sem estourar e com volume parecido");
     }
+    { // detector: notas rápidas e fantasmas continuam, a cauda longa não dispara de novo
+        Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Module); e.params.activePads = 16;
+        auto c = silence(2, 48000 * 2);
+        for (int k = 0; k < 12; ++k) addHit(c[0], 4800 + static_cast<size_t>(k) * 6000, (k % 2) ? 0.12f : 0.7f, 80.0f);   // semicolcheias a 120 BPM, acento e fantasma
+        Run r = run(e, c);
+        CHECK(r.hits[0] == 12, "bumbo em semicolcheias (acento + fantasma): 12 de 12 batidas");
+        Engine h; setup(h); h.params.mode = static_cast<int>(Mode::Module); h.params.activePads = 16;
+        auto c2 = silence(8, 48000);
+        uint32_t rr = 5u;
+        for (size_t i = 0; i < 24000; ++i) { rr = rr * 1664525u + 1013904223u; const float nz = (static_cast<float>((rr >> 8) & 0xFFFF) / 32768.0f) - 1.0f; c2[7][2400 + i] = 0.6f * nz * std::exp(-static_cast<float>(i) / 4000.0f); }  // chimbal aberto (cauda longa)
+        Run r2 = run(h, c2);
+        CHECK(r2.hits[7] == 1, "chimbal aberto: a cauda longa não dispara de novo");
+    }
     std::printf("\n%s (%d falha%s)\n", failures ? "TESTES FALHARAM" : "TODOS OS TESTES PASSARAM", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

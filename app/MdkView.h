@@ -213,7 +213,7 @@ public:
         kitImg = img(BinaryData::bateriahx_png, BinaryData::bateriahx_pngSize);
         for (int z = 0; z < nexus::kNumZones; ++z) {
             chips[z].setButtonText(zoneName(z)); chips[z].style = Button::Tab; chips[z].fontSize = 12.5f;
-            chips[z].onClick = [this, z] { select(z); };
+            chips[z].onClick = [this, z] { select(z); e.params.manualZone[z] = 850; };   // tocar no nome = ouvir a peça
             addAndMakeVisible(chips[z]);
         }
         for (auto* c : std::initializer_list<juce::Component*>{&sPrev, &sNext, &sens, &thr, &ret, &learn, &calib, &test, &micDet,
@@ -566,7 +566,11 @@ public:
         if (canais || !kitRect.contains(ev.getPosition())) return;
         int best = -1; float bd = 1e9f;
         for (int p = 0; p < nexus::kNumPads; ++p) { const float d = spot(p).getDistanceFrom(ev.position); if (d < bd) { bd = d; best = p; } }
-        if (best >= 0 && bd < 70.0f) select(best);
+        if (best >= 0 && bd < 70.0f) {
+            select(best);
+            // toque na peça = ouve o som dela (perto do centro sai forte, na borda sai fraco)
+            if (!isOh(best)) e.params.manualHit[best] = juce::jlimit(150, 1000, juce::roundToInt(1000.0f - bd * 11.0f));
+        }
     }
 
     // lista de canais
@@ -1338,15 +1342,25 @@ public:
         for (auto* b : std::initializer_list<juce::Component*>{&bStart, &bPlay, &bStop, &bRec, &bDn, &bUp, &bShare, &bExport, &bPgUp, &bPgDn, &f0, &f1, &f2})
             addAndMakeVisible(b);
         for (auto* c : std::initializer_list<juce::Component*>{&tClick, &tCount, &tLoop, &som, &lanes}) addAndMakeVisible(c);
-        bStart.onClick = [this] { rec.toStart(); repaint(); };
-        bPlay.onClick = [this] { rec.togglePlay(); repaint(); };
+        bStart.onClick = [this] { if (rec.testActive()) rec.seekTest(0); rec.toStart(); repaint(); };
+        bPlay.onClick = [this] {
+            if (rec.testActive()) { if (rec.testPlaying()) rec.stopTest(); else rec.playTest(false); }
+            else rec.togglePlay();
+            repaint(); };
+        bFile.style = Button::Outline; bFile.fontSize = 12.5f; addAndMakeVisible(bFile);
+        bFile.onClick = [this] { if (rec.testActive()) { rec.clearTestFile(); status.clear(); refresh(); } else chooseTestFile(); };
         bStop.onClick = [this] { stopAll(); };
-        bPlay.lit = [this] { return rec.getState() == Recorder::Playing; };
+        bPlay.lit = [this] { return rec.getState() == Recorder::Playing || rec.testPlaying(); };
         bRec.onClick = [this] {
             const int st = rec.getState();
             if (st == Recorder::Recording || st == Recorder::CountIn) { stopAll(); return; }
             if (host.dm.getCurrentAudioDevice() == nullptr) { status = u8("Ligue a interface de áudio em Setup › Áudio"); repaint(); return; }
-            rec.resetPeak(); rec.record(); status.clear(); refresh();
+            rec.resetPeak();
+            if (rec.testActive()) {   // gravando o teste: começa junto com o arquivo, sem contagem
+                const bool cnt = rec.countOn.load(); rec.countOn = false;
+                rec.stopTest(); rec.record(); rec.countOn = cnt; rec.playTest(true);
+            } else rec.record();
+            status.clear(); refresh();
         };
         bStart.kind = 0; bPlay.kind = 1; bStop.kind = 2;
         bDn.onClick = [this] { rec.bpm = juce::jmax(40, rec.bpm.load() - 1); repaint(); };
@@ -1379,6 +1393,7 @@ public:
     ~RecScreen() override { stopTimer(); }
 
     void refresh() override {
+        bFile.setButtonText(rec.testActive() ? "USAR INTERFACE" : "TESTAR ARQUIVO"); bFile.active = rec.testActive();
         if (rec.takesHx.load() != (isHx(e) ? 1 : 0)) status.clear();
         rec.syncMode();
         tracks = rec.tracksFor(isHx(e));
@@ -1409,17 +1424,19 @@ public:
           g.setColour(juce::Colours::white.withAlpha(0.018f)); for (float y = d.getY(); y < d.getBottom(); y += 3) g.fillRect(d.getX(), y, d.getWidth(), 1.0f);
           g.setColour(juce::Colour(0xff1c2633)); g.drawRoundedRectangle(d.reduced(1), 12, 2);
           juce::String tag = "PARADO"; juce::Colour tc = lcdDim;
-          if (st == Recorder::CountIn) { tag = "CONTAGEM"; tc = amber; }
+          const bool test = rec.testActive();
+          if (test && st != Recorder::Recording) { tag = rec.testPlaying() ? u8("▶ ARQUIVO") : "ARQUIVO"; tc = amber; }
+          else if (st == Recorder::CountIn) { tag = "CONTAGEM"; tc = amber; }
           else if (st == Recorder::Recording) { tag = u8("● GRAVANDO"); tc = red; }
           else if (st == Recorder::Playing) { tag = u8("▶ TOCANDO"); tc = juce::Colour(0xff2fe36a); }
           auto tg = juce::Rectangle<float>(d.getX() + 14, d.getY() + 10, static_cast<float>(mono(11.0f).getStringWidth(tag)) + 14, 18);
           g.setColour(tc); g.fillRoundedRectangle(tg, 4);
           label(g, tag, tg.toNearestInt(), mono(11.0f), juce::Colour(0xff0a0a0a), juce::Justification::centred);
-          const juce::String sub = (isHx(e) ? juce::String("Modo HX") : u8("Bateria eletrônica"))
-                                   + u8(" · ") + (recOn ? u8("novo take") : (rec.curTake >= 0 ? rec.curName : u8("sem take")));
+          const juce::String sub = test ? rec.testFileName() + u8(" · ") + juce::String(rec.testChannels()) + (rec.testChannels() == 1 ? " canal" : " canais")
+                                   : (isHx(e) ? juce::String("Modo HX") : u8("Bateria eletrônica")) + u8(" · ") + (recOn ? u8("novo take") : (rec.curTake >= 0 ? rec.curName : u8("sem take")));
           label(g, sub, juce::Rectangle<int>(static_cast<int>(tg.getRight()) + 8, static_cast<int>(tg.getY()), lcdRect.getRight() - static_cast<int>(tg.getRight()) - 20, 18), mono(11.0f), lcdDim);
-          const double s = rec.seconds();
-          const auto c = recOn ? juce::Colour(0xffff6b78) : accent;
+          const double s = (test && st != Recorder::Recording && st != Recorder::CountIn) ? rec.testPosition() : rec.seconds();
+          const auto c = recOn ? juce::Colour(0xffff6b78) : (test ? amber : accent);
           g.setColour(c.withAlpha(0.35f)); g.setFont(mono(30.0f));
           label(g, timeText(s), juce::Rectangle<int>(lcdRect.getX() + 14, lcdRect.getY() + 32, 190, 36), mono(30.0f), c);
           const double beat = s * rec.bpm.load() / 60.0;
@@ -1436,7 +1453,7 @@ public:
         box(g, takesRect.toFloat(), edge2);
         label(g, "TAKES", takesRect.reduced(12, 0).withTrimmedTop(8).withHeight(20), raj(14.5f), text);
         const int nT = static_cast<int>(rec.takes.size());
-        label(g, juce::String(nT) + (nT == 1 ? " take" : " takes"), juce::Rectangle<int>(takesRect.getX() + 80, takesRect.getY() + 8, bPgUp.getX() - takesRect.getX() - 88, 20), mono(11.0f), dim, juce::Justification::centredRight);
+        label(g, "(" + juce::String(nT) + ")", juce::Rectangle<int>(takesRect.getX() + 70, takesRect.getY() + 8, 40, 20), mono(11.0f), dim);
         for (int r = 0; r < 3; ++r) {
             const int i = takePage * 3 + r;
             auto rr = takeRow(r).toFloat();
@@ -1515,6 +1532,7 @@ public:
         expRect = bot;
         bPgDn.setBounds(takesRect.getRight() - 40, takesRect.getY() + 6, 28, 24);
         bPgUp.setBounds(takesRect.getRight() - 72, takesRect.getY() + 6, 28, 24);
+        bFile.setBounds(takesRect.getRight() - 214, takesRect.getY() + 5, 136, 26);
         { auto e2 = expRect.reduced(14, 0);
           auto row = juce::Rectangle<int>(e2.getX(), expRect.getBottom() - 54, e2.getWidth(), 42);
           bExport.setBounds(row.removeFromRight(130)); row.removeFromRight(10);
@@ -1694,11 +1712,37 @@ private:
         const int ms = static_cast<int>(std::fmod(s, 1.0) * 1000.0), sec = static_cast<int>(s) % 60, mn = static_cast<int>(s) / 60;
         return juce::String(mn).paddedLeft('0', 2) + ":" + juce::String(sec).paddedLeft('0', 2) + "." + juce::String(ms).paddedLeft('0', 3);
     }
-    void stopAll() { rec.stop(); refresh(); }
+    void stopAll() { rec.stopTest(); rec.stop(); refresh(); }
+    void chooseTestFile() {
+        chooser = std::make_shared<juce::FileChooser>(u8("Escolha uma gravação para testar (trigger + microfone)"), juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+        chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this](const juce::FileChooser& fc) {
+            const auto url = fc.getURLResult();
+            if (url.isEmpty()) return;
+            juce::File f = url.isLocalFile() ? url.getLocalFile() : juce::File();
+            if (!f.existsAsFile()) {   // Android: copia o arquivo escolhido para a pasta do app
+                auto in = url.createInputStream(juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress));
+                if (in == nullptr) { status = u8("Não consegui abrir o arquivo"); statusCol = red; repaint(); return; }
+                auto name = url.getFileName(); if (name.isEmpty()) name = "teste.wav";
+                f = host.dataDir.getChildFile("teste").getChildFile(juce::File::createLegalFileName(name));
+                f.getParentDirectory().createDirectory(); f.deleteFile();
+                juce::FileOutputStream os(f); if (os.openedOk()) os.writeFromInputStream(*in, -1);
+            }
+            if (rec.loadTestFile(f)) {
+                status = u8("Arquivo pronto · ▶ ouvir · REC gravar o resultado");
+                statusCol = amber;
+            } else { status = u8("Formato não suportado (use WAV, AIFF, FLAC, OGG ou MP3)"); statusCol = red; }
+            refresh();
+        });
+    }
     void timerCallback() override {
         meter[0] = juce::jmax(rec.takeMeter(true), meter[0] * 0.85f);
         meter[1] = juce::jmax(rec.takeMeter(false), meter[1] * 0.85f);
+        if (rec.testFinished()) {   // o arquivo acabou: para a gravação do teste
+            if (rec.getState() == Recorder::Recording) { rec.stop(); status = u8("Teste gravado ✓ · exporte ou toque o take"); statusCol = juce::Colour(0xff2fe36a); }
+            refresh();
+        }
         const int st = rec.getState();
+        if (rec.testActive() && rec.testPlaying()) repaint(transRect.getUnion(lcdRect));
         if (st != lastState) {   // a gravação/reprodução terminou sozinha
             if ((lastState == Recorder::Recording || lastState == Recorder::CountIn) && st == Recorder::Idle) { rec.stop(); refresh(); }
             lastState = st;
@@ -1799,6 +1843,8 @@ private:
     juce::Colour statusCol = accent;
     juce::Array<juce::File> lastExport;
     juce::File lastDir;
+    std::shared_ptr<juce::FileChooser> chooser;
+    Button bFile{"TESTAR ARQUIVO"};
    #if JUCE_ANDROID || JUCE_IOS
     juce::ScopedMessageBox shareBox;
    #endif

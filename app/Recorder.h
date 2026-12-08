@@ -39,6 +39,7 @@ public:
         rescan();
     }
     ~Recorder() {
+        clearTestFile();
         stop();
         { const juce::SpinLock::ScopedLockType sl(playLock); play.reset(); }
         io.stopThread(2000);
@@ -88,6 +89,47 @@ public:
             for (size_t i = 0; i < v.size(); ++i) { const float t = static_cast<float>(i / sr); v[i] = std::sin(6.2831853f * f * t) * std::exp(-t * 90.0f) * 0.55f; }
         };
         mk(clickHi, 1760.0f); mk(clickLo, 1175.0f);
+        testBuf.setSize(kTestMaxCh, juce::jmax(16, maxBlock));
+        testTransport.prepareToPlay(juce::jmax(16, maxBlock), sr);
+    }
+
+    // ------------------------------------------------------------------ testar com arquivo (entrada virtual)
+    static constexpr int kTestMaxCh = 8;
+    bool loadTestFile(const juce::File& f) {
+        stopTest();
+        std::unique_ptr<juce::AudioFormatReader> rd(fm.createReaderFor(f));
+        if (rd == nullptr || rd->lengthInSamples <= 0) return false;
+        testCh = juce::jlimit(1, kTestMaxCh, static_cast<int>(rd->numChannels));
+        testLen = static_cast<double>(rd->lengthInSamples) / rd->sampleRate;
+        const double fileRate = rd->sampleRate;
+        auto src = std::make_unique<juce::AudioFormatReaderSource>(rd.release(), true);
+        testTransport.setSource(src.get(), static_cast<int>(sr), &io, fileRate, testCh);
+        testSrc = std::move(src);
+        testName = f.getFileName();
+        testOn = true; testEnded = false;
+        return true;
+    }
+    void clearTestFile() { stopTest(); testOn = false; testTransport.setSource(nullptr); testSrc.reset(); testName.clear(); }
+    bool testActive() const { return testOn.load(); }
+    bool testPlaying() const { return testTransport.isPlaying(); }
+    void playTest(bool fromStart) { if (!testOn.load()) return; if (fromStart || testTransport.hasStreamFinished()) testTransport.setPosition(0); testEnded = false; testTransport.start(); }
+    void stopTest() { testTransport.stop(); }
+    double testPosition() const { return testTransport.getCurrentPosition(); }
+    double testLength() const { return testLen; }
+    int testChannels() const { return testCh; }
+    juce::String testFileName() const { return testName; }
+    bool testFinished() { return testEnded.exchange(false); }
+    void seekTest(double s) { testTransport.setPosition(juce::jmax(0.0, s)); }
+    // thread de áudio, antes do motor: o arquivo entra no lugar das entradas (devolve quantos canais usou)
+    int feedTest(float* const* in, int n) {
+        if (!testOn.load()) return 0;
+        juce::AudioSourceChannelInfo info(&testBuf, 0, n);
+        testBuf.clear(0, n);
+        const bool was = testTransport.isPlaying();
+        if (was) testTransport.getNextAudioBlock(info);
+        for (int c = 0; c < testCh; ++c) if (in[c]) juce::FloatVectorOperations::copy(in[c], testBuf.getReadPointer(c), n);
+        if (was && testTransport.hasStreamFinished()) { testTransport.stop(); testEnded = true; }
+        return testCh;
     }
     // antes do motor: aponta as faixas para os buffers do gravador
     void beforeBlock(int n) {
@@ -545,6 +587,11 @@ private:
     juce::String recName;
 
     juce::SpinLock playLock;
+    juce::AudioTransportSource testTransport;
+    std::unique_ptr<juce::AudioFormatReaderSource> testSrc;
+    juce::AudioBuffer<float> testBuf;
+    std::atomic<bool> testOn{false}, testEnded{false};
+    int testCh = 0; double testLen = 0; juce::String testName;
     std::unique_ptr<PlaySet> play;
 
     std::array<std::vector<float>, kSlots> peaks;

@@ -174,12 +174,23 @@ void MainComponent::getNextAudioBlock(const AudioSourceChannelInfo& info) {
     for (int off = 0; off < info.numSamples; off += cap) {
         const int n = jmin(cap, info.numSamples - off);
         const int at = info.startSample + off;
-        const int use = jmin(nIn, nCh, static_cast<int>(nexus::kMaxInputs));
+        int use = jmin(nIn, nCh, static_cast<int>(nexus::kMaxInputs));
         for (int c = 0; c < nexus::kMaxInputs; ++c) {
             if (c < use) { FloatVectorOperations::copy(inBuf[static_cast<size_t>(c)].data(), buf->getReadPointer(c, at), n); inPtr[c] = inBuf[static_cast<size_t>(c)].data(); }
             else inPtr[c] = nullptr;
         }
 
+        // testar com arquivo: o arquivo entra no lugar das entradas da interface
+        if (recorder->testActive()) {
+            float* tin[mdk::Recorder::kTestMaxCh] = {};
+            for (int c = 0; c < mdk::Recorder::kTestMaxCh && c < nexus::kMaxInputs; ++c) tin[c] = inBuf[static_cast<size_t>(c)].data();
+            const int used = recorder->feedTest(tin, n);
+            for (int c = 0; c < nexus::kMaxInputs; ++c) {
+                if (c < used) inPtr[c] = inBuf[static_cast<size_t>(c)].data();
+                else if (inPtr[c] != nullptr) FloatVectorOperations::clear(inBuf[static_cast<size_t>(c)].data(), n);   // a interface fica muda
+            }
+            use = jmax(use, used);
+        }
         float* extra[nexus::kMaxOutputs - 2] = {};
         for (int c = 2; c < nexus::kMaxOutputs; ++c) { if (c < nCh) { auto& v = outX[static_cast<size_t>(c - 2)]; FloatVectorOperations::clear(v.data(), n); extra[c - 2] = v.data(); } }
         recorder->beforeBlock(n);

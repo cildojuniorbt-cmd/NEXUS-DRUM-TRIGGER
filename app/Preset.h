@@ -39,7 +39,7 @@ inline std::vector<ParamEntry> makeParamTable(nexus::EngineParams& p) {
     for (int n = 0; n < nexus::kNumPads; ++n) I("midiNote" + juce::String(n), p.midiNote[n]);
     for (int n = 0; n < 6; ++n) I("midiZoneNote" + juce::String(n), p.midiZoneNote[n]);
     B("midiOut", p.midiOutOn); I("midiOutCh", p.midiOutChannel);
-    F("bleed", p.bleedReject); F("master", p.master);
+    F("bleed2", p.bleedReject); F("master", p.master);
     F("revRoom", p.reverbRoom); F("revDamp", p.reverbDamp); F("revWet", p.reverbWet);
     F("electronic", p.electronicLevel); F("acoustic", p.acousticLevel); F("acRevSend", p.acRevSend); F("acDlySend", p.acDlySend); F("width", p.stereoWidth);
     F("eqLow", p.eqLowDb); F("eqMid", p.eqMidDb); F("eqHigh", p.eqHighDb);

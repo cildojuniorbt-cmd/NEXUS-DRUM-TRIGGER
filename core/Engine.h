@@ -51,7 +51,7 @@ struct EngineParams {
     PadParams zone[kNumZones];   // EAD (par estéreo -> zonas por frequência)
     std::atomic<int> activePads{2};
     std::atomic<int> mode{static_cast<int>(Mode::Module)};
-    std::atomic<float> bleedReject{0.0f};    // 0..1 (rejeição de vazamento entre microfones / faixas)
+    std::atomic<float> bleedReject{0.3f};    // 0..1 (rejeição de vazamento entre microfones / faixas)
     std::atomic<float> master{0.9f};
 
     // Reverb (vale para os dois modos)
