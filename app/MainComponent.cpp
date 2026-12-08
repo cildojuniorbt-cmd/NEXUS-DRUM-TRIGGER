@@ -297,7 +297,13 @@ public:
         mix.add(theme::u8("Eletrônico"), 0, 1.5, 0.01, "", 1.0, 2, [&p] { return p.electronicLevel.load(); }, [&p](float v) { p.electronicLevel = v; }, changed);
         mix.add("Volume geral", 0, 1.2, 0.01, "", 0.9, 2, [&p] { return p.master.load(); }, [&p](float v) { p.master = v; }, changed);
 
-        for (auto* c : std::initializer_list<Component*>{&visual, &det, &sound, &tune, &lib, &input, &eq, &comp, &reverb, &mix, &testBtn, &calibBtn, &clearBtn, &afBtn, &learnBtn, &trigBtn, &trigIn, &micDetBtn, &micTypeBtn, &vStereoBtn}) addAndMakeVisible(c);
+        for (auto* c : std::initializer_list<Component*>{&visual, &det, &sound, &tune, &lib, &input, &eq, &comp, &reverb, &mix, &testBtn, &calibBtn, &clearBtn, &afBtn, &learnBtn, &trigBtn, &trigIn, &micDetBtn, &micTypeBtn, &vStereoBtn, &bypassBtn}) addAndMakeVisible(c);
+        // Bypass: só o som acústico do microfone, sem sons nem efeitos (comparar ou emergência no palco)
+        bypassBtn.setButtonText("Bypass");
+        bypassBtn.setClickingTogglesState(true);
+        bypassBtn.setColour(TextButton::buttonOnColourId, Colour(0xffffb020));
+        bypassBtn.setTooltip(theme::u8("Ligado: sai só o microfone, sem os sons do kit e sem efeitos."));
+        bypassBtn.onClick = [this] { engine.params.bypass = bypassBtn.getToggleState(); };
         // Tipo de microfone: condensador ou dinâmico (o dinâmico ganha pré-amplificador +12 dB e brilho)
         micTypeBtn.setTooltip(theme::u8("Condensador: som natural (ligue o phantom 48V na interface). Dinâmico: o app aplica um pré de +12 dB e um pouco de brilho."));
         micTypeBtn.onClick = [this, changed] { engine.params.micType = engine.params.micType.load() == 0 ? 1 : 0; updateTrigUi(); changed(); };
@@ -363,6 +369,7 @@ public:
         trigIn.setEnabled(on); micDetBtn.setEnabled(on);
         micTypeBtn.setButtonText(engine.params.micType.load() == 1 ? theme::u8("Mic: Dinâmico (+12 dB)") : theme::u8("Mic: Condensador"));
         vStereoBtn.setToggleState(engine.params.virtualStereo.load(), dontSendNotification);
+        bypassBtn.setToggleState(engine.params.bypass.load(), dontSendNotification);
         const bool active = on && inputs >= 2;
         input.setCount(inputs, true, active ? jmin(ti, inputs - 1) : -1);
     }
@@ -394,6 +401,7 @@ public:
         { auto row = right.removeFromTop(30); trigBtn.setBounds(row.removeFromLeft(150).reduced(1, 0)); row.removeFromLeft(4); trigIn.setBounds(row); }
         right.removeFromTop(4); micDetBtn.setBounds(right.removeFromTop(30).reduced(1, 0));
         right.removeFromTop(4); { auto row = right.removeFromTop(30); micTypeBtn.setBounds(row.removeFromLeft(row.getWidth() / 2 + 20).reduced(1, 0)); row.removeFromLeft(4); vStereoBtn.setBounds(row.reduced(1, 0)); }
+        right.removeFromTop(4); bypassBtn.setBounds(right.removeFromTop(30).removeFromLeft(right.getWidth() / 2 + 20).reduced(1, 0));
         right.removeFromTop(10);
         det.setBounds(right.removeFromTop(350)); right.removeFromTop(10);
         lib.setBounds(right);
@@ -418,7 +426,7 @@ private:
     KnobCard eq, comp, reverb, mix;
     EqCurve curve;
     int selected = 0, learnTicks = 0, inputs = 2;
-    TextButton zoneBtn[nexus::kNumZones], testBtn, calibBtn, clearBtn, afBtn, learnBtn, trigBtn, micDetBtn, micTypeBtn, vStereoBtn;
+    TextButton zoneBtn[nexus::kNumZones], testBtn, calibBtn, clearBtn, afBtn, learnBtn, trigBtn, micDetBtn, micTypeBtn, vStereoBtn, bypassBtn;
     ComboBox trigIn;
 };
 

@@ -353,6 +353,13 @@ int main() {
         double ec = 0, ed = 0; for (size_t i = 4800; i < 48000; ++i) { ec += L0[i] * L0[i]; ed += Ld[i] * Ld[i]; }
         const double gainDb = 10.0 * std::log10(ed / std::max(ec, 1e-12));
         CHECK(gainDb > 10.0 && gainDb < 18.0, "microfone dinâmico: pré-amplificador deixa o som ~12 dB mais forte");
+        { // Bypass: sai só o microfone cru, sem o bumbo do trigger nem efeitos
+            auto e = mkMic(true, 1.0f, 0); e->params.electronicLevel = 1.0f; e->params.reverbWet = 0.5f; e->params.bypass = true;
+            Chans cb = silence(2, 48000); cb[0] = noiseBuf(48000, 0.05f); addHit(cb[1], 9600, 0.8f, 90.0f);
+            std::vector<float> Lb, Rb; render(*e, cb, Lb, Rb);
+            double err = 0, en = 0; for (size_t i = 0; i < 48000; ++i) { err += std::fabs(Lb[i] - cb[0][i]) + std::fabs(Rb[i] - cb[0][i]); en += std::fabs(cb[0][i]); }
+            CHECK(err < 0.02 * en && e->status.hitCount[0].load() == 1, "Bypass: sai só o som acústico cru (o trigger continua contando, mas não toca)");
+        }
     }
     { // mistura acústico <-> kit
         auto peakWith = [&](float blend) {

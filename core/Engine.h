@@ -94,6 +94,7 @@ struct EngineParams {
     std::atomic<int> micType{0};             // 0 = condensador, 1 = dinâmico (ganha pré-amplificador +12 dB e brilho)
     std::atomic<float> micGainDb{0.0f};      // ganho extra do microfone (-12..+24 dB)
     std::atomic<bool> virtualStereo{true};   // 1 microfone só: cria estéreo virtual (a Largura passa a funcionar)
+    std::atomic<bool> bypass{false};         // Bypass (EAD/HX): sai só o som acústico cru do microfone, sem sons nem efeitos
     std::atomic<int> previewSound{-1};
 
     EngineParams() {
@@ -188,6 +189,7 @@ public:
         if (kickTrig) kdet.configure(settingsOf(params.zone[0]));
         const bool monoMic = micB == micA;
         const bool vStereo = hybrid && monoMic && params.virtualStereo.load();
+        const bool bypassOn = hybrid && params.bypass.load();
         if (hybrid) { const int mt = params.micType.load(); const float mg = params.micGainDb.load(); micVoice[0].configure(mt, mg); micVoice[1].configure(mt, mg); }
 
         const int active = std::min(kNumPads, std::max(1, params.activePads.load()));
@@ -347,6 +349,10 @@ public:
             L = softLimit(L + softLimit(bus[0] * elec * master));
             R = softLimit(R + softLimit(bus[1] * elec * master));
             if (extra) for (int k = 2; k < kMaxOutputs; ++k) if (extra[k - 2]) extra[k - 2][i] = softLimit(bus[k] * elec * master);
+            if (bypassOn) { // Bypass: só o microfone cru, no centro (ou o par estéreo real), com o volume geral
+                const float l = x[micA], r = x[micB];
+                L = softLimit(l * master); R = softLimit(r * master);
+            }
             outL[i] = L; outR[i] = R;
             prevOut = 0.5f * (L + R);
             outMeter = std::max(outMeter * 0.9995f, std::max(std::fabs(L), std::fabs(R)));
