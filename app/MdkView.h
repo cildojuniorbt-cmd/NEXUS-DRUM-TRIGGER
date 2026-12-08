@@ -52,6 +52,37 @@ inline int stepSound(const nexus::SoundBank& bank, int cur, int d) {
 }
 inline juce::String soundName(const nexus::SoundBank& bank, int i) { return bank.size() > 0 ? juce::String::fromUTF8(bank.get(i).name.c_str()) : u8("—"); }
 
+// lista para trocar o som de uma peça (igual a uma biblioteca de bateria virtual): mesma família primeiro, por kit,
+// e "Outras peças" para usar qualquer som em qualquer lugar
+inline void showSoundMenu(const nexus::SoundBank& bank, juce::Component* target, int cur, std::function<void(int)> pick) {
+    const int n = bank.size();
+    if (n <= 0) return;
+    const std::string cat = bank.get(cur).category;
+    auto groupsOf = [&](const std::string& c) {
+        std::vector<std::string> gs;
+        for (int i = 0; i < n; ++i) { const auto& s = bank.get(i); if (s.category == c && std::find(gs.begin(), gs.end(), s.group) == gs.end()) gs.push_back(s.group); }
+        return gs;
+    };
+    auto fill = [&](juce::PopupMenu& m, const std::string& c, const std::string& g) {
+        for (int i = 0; i < n; ++i) { const auto& s = bank.get(i); if (s.category == c && s.group == g) m.addItem(i + 1, juce::String::fromUTF8(s.name.c_str()), true, i == cur); }
+    };
+    auto gname = [](const std::string& g) { return g.empty() ? juce::String::fromUTF8(u8"Outros") : juce::String::fromUTF8(g.c_str()); };
+    juce::PopupMenu m;
+    m.addSectionHeader(juce::String::fromUTF8(cat.c_str()));
+    for (auto& g : groupsOf(cat)) { juce::PopupMenu sub; fill(sub, cat, g); m.addSubMenu(gname(g), sub, true, nullptr, bank.get(cur).group == g); }
+    m.addSeparator();
+    juce::PopupMenu other;
+    std::vector<std::string> cats;
+    for (int i = 0; i < n; ++i) { const auto& c = bank.get(i).category; if (c != cat && std::find(cats.begin(), cats.end(), c) == cats.end()) cats.push_back(c); }
+    for (auto& c : cats) {
+        juce::PopupMenu cm;
+        for (auto& g : groupsOf(c)) { juce::PopupMenu sub; fill(sub, c, g); cm.addSubMenu(gname(g), sub); }
+        other.addSubMenu(juce::String::fromUTF8(c.c_str()), cm);
+    }
+    m.addSubMenu(u8("Outras peças"), other);
+    m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(target).withMaximumNumColumns(1), [pick](int r) { if (r > 0) pick(r - 1); });
+}
+
 // forma de onda real do som (miniatura)
 inline void drawWave(juce::Graphics& g, juce::Rectangle<float> r, const nexus::SoundBank& bank, int idx) {
     if (bank.size() <= 0) return;
@@ -221,6 +252,8 @@ public:
         sPrev.fontSize = sNext.fontSize = 20.0f;
         sPrev.onClick = [this] { auto& z = e.params.zone[sel]; z.sound = stepSound(e.soundBank(), z.sound.load(), -1); e.params.manualZone[sel] = 850; host.changed(); repaint(); };
         sNext.onClick = [this] { auto& z = e.params.zone[sel]; z.sound = stepSound(e.soundBank(), z.sound.load(), +1); e.params.manualZone[sel] = 850; host.changed(); repaint(); };
+        sPick.style = Button::Flat; addAndMakeVisible(sPick);
+        sPick.onClick = [this] { showSoundMenu(e.soundBank(), &sPick, e.params.zone[sel].sound.load(), [this](int i) { e.params.zone[sel].sound = i; e.params.manualZone[sel] = 850; host.changed(); repaint(); }); };
         sens.setup("SENSIBILIDADE", -12, 24, 0, [this] { return e.params.zone[sel].inputGainDb.load(); }, [this](float v) { e.params.zone[sel].inputGainDb = v; }, [](float v) { return dbText(v); });
         thr.setup("LIMIAR", -60, 0, -30, [this] { return e.params.zone[sel].thresholdDb.load(); }, [this](float v) { e.params.zone[sel].thresholdDb = v; }, [](float v) { return dbText(v, 0); });
         ret.setup("RETRIGGER", 10, 200, 70, [this] { return e.params.zone[sel].retriggerMs.load(); }, [this](float v) { e.params.zone[sel].retriggerMs = v; }, [](float v) { return juce::String(juce::roundToInt(v)) + " ms"; });
@@ -243,6 +276,20 @@ public:
     }
     std::function<void()> openSetupAudio;
 
+    void mouseDown(const juce::MouseEvent& ev) override {
+        // tocar na peça da imagem = ouvir (perto do centro sai forte, na borda sai fraco)
+        auto kb = kitRect.toFloat();
+        auto ir = juce::Rectangle<float>(kb.getX(), kb.getBottom() - 44 - 293, 520, 293);
+        if (!kb.contains(ev.position)) return;
+        static const float px[6] = {270, 155, 65, 205, 420, 120}, py[6] = {222, 190, 120, 95, 185, 35}, pr[6] = {82, 62, 58, 46, 70, 70};
+        static const float ex[3] = {430, 360, 470}, ey[3] = {40, 95, 150}; static const int ez[3] = {5, 4, 4};   // prato da direita e tons da direita
+        int best = -1; float bd = 1e9f, br = 1;
+        for (int z = 0; z < nexus::kNumZones; ++z) { const float d = ev.position.getDistanceFrom({ir.getX() + px[z], ir.getY() + py[z]}); if (d < pr[z] * 1.15f && d / pr[z] < bd / br) { bd = d; best = z; br = pr[z]; } }
+        for (int k = 0; k < 3; ++k) { const float d = ev.position.getDistanceFrom({ir.getX() + ex[k], ir.getY() + ey[k]}); if (d < 60.0f && d / 60.0f < bd / br) { bd = d; best = ez[k]; br = 60.0f; } }
+        if (best < 0) return;
+        select(best);
+        e.params.manualZone[best] = juce::jlimit(150, 1000, juce::roundToInt(1000.0f - 700.0f * juce::jmin(1.0f, bd / br)));
+    }
     void select(int z) {
         sel = z;
         for (int i = 0; i < nexus::kNumZones; ++i) chips[i].active = i == z;
@@ -387,7 +434,8 @@ public:
           auto chipsR = s.removeFromTop(28); const int w = (chipsR.getWidth() - 5 * 4) / 6;
           for (int i = 0; i < 6; ++i) chips[i].setBounds(chipsR.getX() + i * (w + 4), chipsR.getY(), w, 28);
           s.removeFromTop(8); auto line = s.removeFromTop(34);
-          sPrev.setBounds(line.removeFromLeft(32).withSizeKeepingCentre(32, 32)); sNext.setBounds(line.removeFromRight(32).withSizeKeepingCentre(32, 32)); }
+          sPrev.setBounds(line.removeFromLeft(32).withSizeKeepingCentre(32, 32)); sNext.setBounds(line.removeFromRight(32).withSizeKeepingCentre(32, 32));
+          sPick.setBounds(sPrev.getRight() + 4, soundRect.getY() + 26, sNext.getX() - sPrev.getRight() - 8, 40); }
         { auto d = detRect.reduced(16, 12); auto t = d.removeFromTop(22);
           micDet.setBounds(t.removeFromRight(44).withSizeKeepingCentre(44, 22));
           d.removeFromTop(8);
@@ -431,6 +479,7 @@ private:
     unsigned lastHit[nexus::kNumZones] = {};
     float flash[nexus::kNumZones] = {}, lastGr = 0, lastT = 0, lastM = 0;
     juce::Rectangle<int> kitRect, soundRect, detRect, eqRect, compRect, fxRect, inRect, swRect;
+    Button sPick{"", Button::Flat};
     Button chips[nexus::kNumZones], sPrev{u8("‹")}, sNext{u8("›")}, learn{"APRENDER"}, calib{"CALIBRAR"}, test{u8("▶ TESTAR")}, auxBtn{"+ AUX"};
     Slider sens, thr, ret, rev, room;
     Toggle micDet, antiFb, compOn, stereo, bypass;
@@ -457,6 +506,8 @@ public:
         for (auto* s : {&sens, &thr}) s->onChange = [this] { host.changed(); repaint(); };
         sPrev.onClick = [this] { auto& p = e.params.pad[sel]; p.sound = stepSound(e.soundBank(), p.sound.load(), -1); e.params.manualHit[sel] = 850; host.changed(); repaint(); };
         sNext.onClick = [this] { auto& p = e.params.pad[sel]; p.sound = stepSound(e.soundBank(), p.sound.load(), +1); e.params.manualHit[sel] = 850; host.changed(); repaint(); };
+        sPick.style = Button::Flat; addAndMakeVisible(sPick);
+        sPick.onClick = [this] { showSoundMenu(e.soundBank(), &sPick, e.params.pad[sel].sound.load(), [this](int i) { e.params.pad[sel].sound = i; e.params.manualHit[sel] = 850; host.changed(); repaint(); }); };
         test.style = Button::Outline; test.onClick = [this] { e.params.manualHit[sel] = 900; };
         list.onPick = [this](int i) { select(i); canais = false; updateVisibility(); };
         list.owner = this;
@@ -560,6 +611,7 @@ public:
         sens.setBounds(s.removeFromTop(46)); s.removeFromTop(8); thr.setBounds(s.removeFromTop(46)); s.removeFromTop(16);
         s.removeFromTop(20); auto sr = s.removeFromTop(48);
         sPrev.setBounds(sr.removeFromLeft(36).withSizeKeepingCentre(36, 36)); sNext.setBounds(sr.removeFromRight(36).withSizeKeepingCentre(36, 36));
+        sPick.setBounds(sPrev.getRight() + 4, sr.getY() - 26, sNext.getX() - sPrev.getRight() - 8, sr.getHeight() + 26);
         s.removeFromTop(12); test.setBounds(s.removeFromTop(44));
     }
     void mouseDown(const juce::MouseEvent& ev) override {
@@ -610,7 +662,7 @@ public:
 private:
     void updateVisibility() {
         list.setVisible(canais);
-        for (auto* c : std::initializer_list<juce::Component*>{&inPrev, &inNext, &sens, &thr, &sPrev, &sNext, &test}) c->setVisible(!canais);
+        for (auto* c : std::initializer_list<juce::Component*>{&inPrev, &inNext, &sens, &thr, &sPrev, &sNext, &test, &sPick}) c->setVisible(!canais);
         repaint();
     }
     juce::Point<float> spot(int p) const {
@@ -627,6 +679,7 @@ private:
     juce::Rectangle<int> kitRect, sideRect;
     Selector ohSel, viewSel;
     Button inPrev{u8("‹")}, inNext{u8("›")}, sPrev{u8("‹")}, sNext{u8("›")}, test{u8("▶ TESTAR")};
+    Button sPick{"", Button::Flat};
     Slider sens, thr;
     ChannelList list;
 };

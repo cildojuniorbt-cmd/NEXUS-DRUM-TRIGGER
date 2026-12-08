@@ -159,6 +159,8 @@ struct EngineStatus {
     std::atomic<float> alignResultMs{0.0f};
     std::atomic<unsigned> alignDone{0};  // muda quando um alinhamento automático termina
     std::atomic<float> limiterDb{0.0f};  // redução do limitador
+    std::atomic<int> wantSound{-1};      // som pedido que ainda não estava carregado
+    std::atomic<int> wantReplay{-1};     // toque da tela num som que ainda carregava (tocar de novo quando chegar)
     // fila de batidas para a saída MIDI (1 produtor = áudio, 1 consumidor = thread MIDI)
     struct HitEvent { int idx = 0; bool zone = false; float vel = 0.0f; };
     HitEvent hitQueue[64];
@@ -319,16 +321,18 @@ public:
         // comandos da interface
         curSample = 0;
         if (tap) tap->numHits = 0;
+        // toques da tela: se o som ainda estiver carregando, a interface toca de novo quando ele chegar
+        auto replayIfMissing = [this](int snd) { if (bank.size() > 0 && !bank.get(snd).loaded()) status.wantReplay.store(snd, std::memory_order_relaxed); };
         for (int p = 0; p < kNumPads; ++p) {
             const int m = params.manualHit[p].exchange(0);
-            if (m > 0) fire(params.pad[p], p, static_cast<float>(m) / 1000.0f, false);
+            if (m > 0) { replayIfMissing(params.pad[p].sound.load()); fire(params.pad[p], p, static_cast<float>(m) / 1000.0f, false); }
         }
         for (int z = 0; z < kNumZones; ++z) {
             const int m = params.manualZone[z].exchange(0);
-            if (m > 0) fire(params.zone[z], z, static_cast<float>(m) / 1000.0f, false);
+            if (m > 0) { replayIfMissing(params.zone[z].sound.load()); fire(params.zone[z], z, static_cast<float>(m) / 1000.0f, false); }
         }
         const int pv = params.previewSound.exchange(-1);
-        if (pv >= 0) startVoice(pv, 0.9f, 1.0f, 0.0f);
+        if (pv >= 0) { replayIfMissing(pv); startVoice(pv, 0.9f, 1.0f, 0.0f); }
 
         float inPeak[kMaxInputs] = {};
         float gr = 0.0f;
@@ -562,12 +566,14 @@ private:
         if (bank.size() == 0) return;
         const Sound& s = bank.get(soundIdx);
         // som gravado: a força escolhe a camada (a própria gravação já é mais fraca/forte) e as variações se alternam
-        const float* dL = s.data.data(); const float* dR = nullptr; size_t len = s.data.size();
-        if (s.sampled()) {
-            const int nl = static_cast<int>(s.layers->size());
+        const auto lay = s.getLayers();
+        if (s.lazy && !lay) { status.wantSound.store(soundIdx, std::memory_order_relaxed); return; }   // ainda carregando
+        const float* dL = s.lazy ? nullptr : s.data.data(); const float* dR = nullptr; size_t len = s.lazy ? 0 : s.data.size();
+        if (lay && !lay->empty()) {
+            const int nl = static_cast<int>(lay->size());
             const float v = std::min(1.0f, std::max(0.0f, vel));
             const int li = std::min(nl - 1, static_cast<int>(v * static_cast<float>(nl)));
-            const auto& takes = (*s.layers)[static_cast<size_t>(li)];
+            const auto& takes = (*lay)[static_cast<size_t>(li)];
             const size_t si = static_cast<size_t>(std::min(std::max(soundIdx, 0), SoundBank::kMaxSounds - 1));
             const Take& t = takes[(rrCounter[si]++) % takes.size()];
             dL = t.L.data(); dR = t.R.empty() ? nullptr : t.R.data(); len = t.L.size();
@@ -588,7 +594,7 @@ private:
         if (!slot) { slot = &voices[0]; for (auto& v : voices) if (v.age < slot->age) slot = &v; } // rouba a mais antiga
         const float p = std::min(1.0f, std::max(-1.0f, pan));
         const float ang = (p + 1.0f) * 0.25f * static_cast<float>(kPi);
-        slot->dL = dL; slot->dR = dR; slot->len = len; slot->pos = 0.0; slot->inc = pitch * (s.sampled() ? s.rate : 1.0);
+        slot->dL = dL; slot->dR = dR; slot->len = len; slot->pos = 0.0; slot->inc = pitch * (lay ? s.rate : 1.0);
         slot->gainL = gain * std::cos(ang) * 1.414f; slot->gainR = gain * std::sin(ang) * 1.414f;
         slot->route = route; slot->owner = std::min(kChannels - 1, std::max(0, owner));
         if (route > 0) { slot->gainL = slot->gainR = gain; }

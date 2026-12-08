@@ -16,18 +16,23 @@ struct Take { std::vector<float> L, R; };
 struct Sound {
     std::string name;
     std::string category;
+    std::string group;   // de onde vem (kit/banco): organiza a lista de sons
     int chokeGroup = 0; // >0: sons do mesmo grupo se cortam (chimbal)
     std::vector<float> data;                 // mono (sons sintetizados; nos gravados, só para desenhar a onda)
     using Layers = std::vector<std::vector<Take>>;
     std::shared_ptr<const Layers> layers;    // gravados: camadas de força (fraca -> forte), cada uma com variações (compartilhado, sem cópia)
     double rate = 1.0;                       // taxa da gravação / taxa do motor
-    bool sampled() const { return layers && !layers->empty(); }
+    bool lazy = false;                       // gravado que só é carregado quando alguma peça usa (economiza memória)
+    // leitura/gravação seguras entre a thread de áudio e a interface (o carregamento acontece em segundo plano)
+    std::shared_ptr<const Layers> getLayers() const { return std::atomic_load(&layers); }
+    bool sampled() const { auto l = getLayers(); return l && !l->empty(); }
+    bool loaded() const { return !lazy || sampled(); }
 };
 
 // Banco de sons sintetizados (gerados no código; sem arquivos externos).
 class SoundBank {
 public:
-    static constexpr int kMaxSounds = 160;   // capacidade fixa: o vetor nunca realoca, então a interface pode importar sons com o áudio rodando
+    static constexpr int kMaxSounds = 640;   // capacidade fixa: o vetor nunca realoca, então a interface pode importar sons com o áudio rodando
     SoundBank() { sounds.reserve(kMaxSounds); }
     int builtInCount() const { return 16; }
 
@@ -35,6 +40,7 @@ public:
     int addCustom(const std::string& name, std::vector<float> data) {
         if (data.size() < 64 || static_cast<int>(sounds.size()) >= kMaxSounds) return -1;
         add(name.c_str(), "Meus sons", 0, std::move(data));
+        sounds.back().group = "Meus sons";
         return static_cast<int>(sounds.size()) - 1;
     }
 
@@ -50,6 +56,28 @@ public:
         sounds.push_back(std::move(s));
         count.store(static_cast<int>(sounds.size()), std::memory_order_release);
         return static_cast<int>(sounds.size()) - 1;
+    }
+
+    // Som gravado carregado sob demanda: entra na lista já (nome e categoria) e o áudio chega depois por setLayers.
+    int addLazy(const std::string& name, const std::string& cat, int choke, const std::string& group = {}) {
+        if (static_cast<int>(sounds.size()) >= kMaxSounds) return -1;
+        Sound s; s.name = name; s.category = cat; s.chokeGroup = choke; s.lazy = true; s.group = group;
+        sounds.push_back(std::move(s));
+        count.store(static_cast<int>(sounds.size()), std::memory_order_release);
+        return static_cast<int>(sounds.size()) - 1;
+    }
+    // publica (ou tira, com nullptr) o áudio de um som sob demanda. Chamado pela interface, nunca pela thread de áudio.
+    void setLayers(int i, std::shared_ptr<const Sound::Layers> l, double srcRate, double fs) {
+        if (i < 0 || i >= size()) return;
+        Sound& s = sounds[static_cast<size_t>(i)];
+        if (l && !l->empty() && !l->back().empty()) {
+            s.rate = srcRate / fs;
+            const Take& top = l->back().front();
+            std::vector<float> d(top.L.size());
+            for (size_t k = 0; k < d.size(); ++k) d[k] = top.R.empty() ? top.L[k] : 0.5f * (top.L[k] + top.R[k]);
+            s.data.swap(d);
+        }
+        std::atomic_store(&s.layers, l);
     }
 
     void build(double fs) {
@@ -94,7 +122,7 @@ private:
         // fade-out curto no final para não estalar
         const size_t fade = std::min<size_t>(d.size(), 64);
         for (size_t i = 0; i < fade; ++i) d[d.size() - 1 - i] *= static_cast<float>(i) / static_cast<float>(fade);
-        Sound s; s.name = name; s.category = cat; s.chokeGroup = choke; s.data = std::move(d);
+        Sound s; s.name = name; s.category = cat; s.chokeGroup = choke; s.data = std::move(d); s.group = "Sintetizados";
         sounds.push_back(std::move(s));
         count.store(static_cast<int>(sounds.size()), std::memory_order_release);
     }

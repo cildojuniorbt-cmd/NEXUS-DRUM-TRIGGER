@@ -682,6 +682,22 @@ int main() {
         Run r2 = run(h, c2);
         CHECK(r2.hits[7] == 1, "chimbal aberto: a cauda longa não dispara de novo");
     }
+    { // sons carregados sob demanda: sem áudio não toca nem quebra; depois de carregado toca
+        Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Module); e.params.activePads = 16;
+        const int idx = e.soundBank().addLazy("Teste", "Bumbo", 0, "Teste");
+        e.params.pad[0].sound = idx;
+        auto c = silence(2, 9600); addHit(c[0], 1000, 0.8f, 80.0f);
+        Run r = run(e, c);
+        CHECK(idx >= 0 && r.hits[0] == 1 && r.outPeak < 1e-4f && e.status.wantSound.load() == idx, "som ainda não carregado: a batida conta, fica em silêncio e pede o som");
+        auto L = std::make_shared<Sound::Layers>(); Take t; t.L.assign(4800, 0.0f); for (size_t i = 0; i < 4800; ++i) t.L[i] = 0.5f * std::sin(0.05f * static_cast<float>(i)) * std::exp(-static_cast<float>(i) / 800.0f);
+        L->push_back({t});
+        e.soundBank().setLayers(idx, L, 48000.0, 48000.0);
+        Run r2 = run(e, c);
+        CHECK(r2.outPeak > 0.05f, "depois de carregado, o som toca");
+        e.soundBank().setLayers(idx, nullptr, 48000.0, 48000.0);
+        Run r3 = run(e, c);
+        CHECK(r3.outPeak < 1e-4f && r3.finite, "descarregado de novo: silêncio, sem erro");
+    }
     std::printf("\n%s (%d falha%s)\n", failures ? "TESTES FALHARAM" : "TODOS OS TESTES PASSARAM", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

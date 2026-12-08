@@ -53,9 +53,13 @@ inline std::vector<ParamEntry> makeParamTable(nexus::EngineParams& p) {
     return t;
 }
 
-inline bool savePreset(nexus::EngineParams& p, const juce::File& file) {
+inline bool savePreset(nexus::EngineParams& p, const juce::File& file, const nexus::SoundBank* bank = nullptr) {
     juce::XmlElement xml("NexusDrumTriggerKit");
     xml.setAttribute("version", 1);
+    if (bank != nullptr && bank->size() > 0) {   // o nome de cada som (os números mudam quando entram sons novos)
+        for (int n = 0; n < nexus::kNumPads; ++n) xml.setAttribute("padName" + juce::String(n + 1), juce::String::fromUTF8(bank->get(p.pad[n].sound.load()).name.c_str()));
+        for (int n = 0; n < nexus::kNumZones; ++n) xml.setAttribute("zoneName" + juce::String(n + 1), juce::String::fromUTF8(bank->get(p.zone[n].sound.load()).name.c_str()));
+    }
     for (auto& e : makeParamTable(p)) {
         if (e.f) xml.setAttribute(e.key, static_cast<double>(e.f->load()));
         else if (e.i) xml.setAttribute(e.key, e.i->load());
@@ -65,7 +69,7 @@ inline bool savePreset(nexus::EngineParams& p, const juce::File& file) {
     return xml.writeTo(file);
 }
 
-inline bool loadPreset(nexus::EngineParams& p, const juce::File& file) {
+inline bool loadPreset(nexus::EngineParams& p, const juce::File& file, const nexus::SoundBank* bank = nullptr) {
     auto xml = juce::XmlDocument::parse(file);
     if (xml == nullptr || xml->getTagName() != "NexusDrumTriggerKit") return false;
     for (auto& e : makeParamTable(p)) {
@@ -73,6 +77,11 @@ inline bool loadPreset(nexus::EngineParams& p, const juce::File& file) {
         if (e.f) e.f->store(static_cast<float>(xml->getDoubleAttribute(e.key)));
         else if (e.i) e.i->store(xml->getIntAttribute(e.key));
         else if (e.b) e.b->store(xml->getIntAttribute(e.key) != 0);
+    }
+    if (bank != nullptr) {
+        auto byName = [bank](const juce::String& n) { const auto w = n.toStdString(); for (int i = 0; i < bank->size(); ++i) if (bank->get(i).name == w) return i; return -1; };
+        for (int n = 0; n < nexus::kNumPads; ++n) { const auto k = "padName" + juce::String(n + 1); if (xml->hasAttribute(k)) { const int i = byName(xml->getStringAttribute(k)); if (i >= 0) p.pad[n].sound = i; } }
+        for (int n = 0; n < nexus::kNumZones; ++n) { const auto k = "zoneName" + juce::String(n + 1); if (xml->hasAttribute(k)) { const int i = byName(xml->getStringAttribute(k)); if (i >= 0) p.zone[n].sound = i; } }
     }
     return true;
 }

@@ -33,9 +33,29 @@ private:
     void loadKit();
     juce::File dataDir() const;
     void loadCustomSounds();
-    struct FactorySound { std::string name, cat; int choke = 0; std::shared_ptr<const nexus::Sound::Layers> layers; double rate = 44100.0; };
-    std::vector<FactorySound> factory;
-    struct KitDef { std::string name, group, kick, snare, hat, tom1, tom2, floor, crash, ride; float eqLow, eqMid, eqHigh, revWet, revRoom, blend; };
+    // biblioteca de sons gravados: o áudio só é carregado quando alguma peça usa (e sai da memória quando ninguém usa)
+    struct LibSound { juce::File dir; int nl = 0; std::string name, cat, group; int choke = 0; int idx = -1;
+                      std::shared_ptr<const nexus::Sound::Layers> data; double rate = 44100.0; bool queued = false; double lastUsed = 0; };
+    std::vector<LibSound> factory;
+    std::vector<int> libOf;                     // índice no banco -> índice na biblioteca (-1 = não é da biblioteca)
+    int libGen = 0;
+    std::vector<std::pair<double, std::shared_ptr<const nexus::Sound::Layers>>> graveyard;
+    int replayWant = -1; double replayAt = 0;
+    void libTick(bool force = false);
+    void queueLoad(int li);
+    void loadNow(int li);
+    static std::shared_ptr<const nexus::Sound::Layers> decodeLayers(const juce::File& dir, int nl, double& rate);
+    juce::File bankDir() const;
+    // banco de sons online (kits baixados do GitHub, sob demanda)
+    struct OnlinePack { juce::String id, name, desc; int mb = 0; };
+    std::vector<OnlinePack> onlinePacks();
+    void downloadPack(const OnlinePack& pk);
+    int installPack(const juce::File& dir);
+    std::unique_ptr<juce::URL::DownloadTask> download;
+    juce::String downloadName; std::atomic<int> downloadPct{-1};
+    std::unique_ptr<juce::URL::DownloadTaskListener> downloadListener;
+    int dlTick = 0;
+    struct KitDef { std::string name, group, kick, snare, hat, tom1, tom2, floor, crash, ride; float eqLow, eqMid, eqHigh, revWet, revRoom, blend; std::vector<std::string> pads; };
     std::vector<KitDef> factoryKits, kits;
     void buildKitList();
     void decodeFactorySounds();
@@ -60,6 +80,7 @@ private:
     std::unique_ptr<mdk::Recorder> recorder;
     std::unique_ptr<mdk::Host> host;
     std::unique_ptr<mdk::View> view;
+    juce::ThreadPool loader{1};               // carrega os sons em segundo plano (fica por último: é destruído primeiro)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };
