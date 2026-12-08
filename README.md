@@ -55,5 +55,6 @@ Sem placa de som/ASIO SDK o JUCE usa WASAPI no Windows; para ASIO defina `JUCE_A
 ## v0.4.4 · Trigger no bumbo no EAD
 - Novo modo da aba EAD igual ao Yamaha EAD10: bumbo por trigger físico + microfone só para o som (veja a aba EAD).
 - **Tipo de microfone**: Condensador (som natural; ligue o phantom 48V) ou Dinâmico (o app aplica pré de +12 dB e um pouco de brilho). Botão **Ganho mic** para ajuste fino.
+- **Atualizações**: botão no topo (ao lado da engrenagem) que consulta o GitHub. Com versão nova, ele acende e abre a página de download. O app também verifica sozinho ao abrir.
 - **Bypass**: chave que deixa sair só o som acústico do microfone (sem sons do kit e sem efeitos), para comparar ou como emergência no palco.
 - **Estéreo virtual**: com 1 microfone, o som acústico sai em estéreo (médios e agudos espalhados, grave no centro; somando E+D volta o original). A **Largura** controla a abertura.

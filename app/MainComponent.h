@@ -4,6 +4,7 @@
 #include <vector>
 #include "core/Engine.h"
 #include "Theme.h"
+#include "Updater.h"
 
 struct PageBase;
 
@@ -57,7 +58,10 @@ private:
     std::unique_ptr<PageBase> pages[8];
     int currentPage = 0, currentKit = -1;
     std::unique_ptr<NavButton> nav[8];
-    juce::TextButton kitBtn, kitPrev, kitNext, gearBtn;
+    juce::TextButton kitBtn, kitPrev, kitNext, gearBtn, updBtn;
+    UpdateChecker updater;
+    int updShown = -1, updDelay = 90;
+    void refreshUpdateButton();
     std::shared_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> kitRect, statusRect;
     double cpu = 0.0, latencyMs = 0.0;

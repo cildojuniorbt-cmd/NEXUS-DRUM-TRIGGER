@@ -54,6 +54,7 @@ jobs:
     if: always() && github.ref == 'refs/heads/main' && needs.windows.result == 'success'
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -67,4 +68,5 @@ jobs:
           # se o Mac falhou, mantém o DMG anterior
           if [ ! -f dist/NexusDrumTrigger-macOS.dmg ]; then gh release download latest -p NexusDrumTrigger-macOS.dmg -D dist || true; fi
           gh release delete latest -y --cleanup-tag || true
-          gh release create latest dist/* --target ${{ github.sha }} --title "Nexus Drum Trigger" --notes "Windows: baixe e execute NexusDrumTrigger-Setup.exe. Mac: abra o DMG e arraste o app para Aplicativos; na primeira vez, clique com o botao direito no app e escolha Abrir."
+          V=$(grep -m1 -oE 'VERSION [0-9]+\.[0-9]+\.[0-9]+' CMakeLists.txt | cut -d' ' -f2 || true)
+          gh release create latest dist/* --target ${{ github.sha }} --title "Nexus Drum Trigger v${V}" --notes "Windows: baixe e execute NexusDrumTrigger-Setup.exe. Mac: abra o DMG e arraste o app para Aplicativos; na primeira vez, clique com o botao direito no app e escolha Abrir."

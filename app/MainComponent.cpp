@@ -592,12 +592,19 @@ MainComponent::MainComponent() {
         addAndMakeVisible(*nav[i]);
     }
 
-    for (auto* b : {&kitPrev, &kitNext, &kitBtn, &gearBtn}) { b->getProperties().set("flat", true); addAndMakeVisible(*b); }
+    for (auto* b : {&kitPrev, &kitNext, &kitBtn, &gearBtn, &updBtn}) { b->getProperties().set("flat", true); addAndMakeVisible(*b); }
     kitPrev.setButtonText(theme::u8("‹")); kitNext.setButtonText(theme::u8("›"));
     kitPrev.onClick = [this] { stepKit(-1); }; kitNext.onClick = [this] { stepKit(+1); };
     kitBtn.onClick = [this] { showKitMenu(); };
     gearBtn.setButtonText(theme::u8("⚙"));
     gearBtn.onClick = [this] { showPage(6); };
+    // Atualizações: consulta o GitHub; com versão nova, o botão acende e abre a página de download
+    updBtn.setTooltip(theme::u8("Verificar se há uma versão nova do app"));
+    updBtn.onClick = [this] {
+        if (updater.getState() == UpdateChecker::Available) URL(updater.downloadPage()).launchInDefaultBrowser();
+        else updater.check();
+    };
+    refreshUpdateButton();
     kitBtn.setButtonText(theme::u8("Kit atual"));
     kitBtn.setColour(TextButton::textColourOffId, theme::text);
 
@@ -870,8 +877,27 @@ void MainComponent::applyTheme() {
     repaint();
 }
 
+void MainComponent::refreshUpdateButton() {
+    const int st = static_cast<int>(updater.getState());
+    if (st == updShown) return;
+    updShown = st;
+    switch (updater.getState()) {
+        case UpdateChecker::Checking:  updBtn.setButtonText(theme::u8("Verificando…")); break;
+        case UpdateChecker::UpToDate:  updBtn.setButtonText(theme::u8("✓ Em dia")); break;
+        case UpdateChecker::Available: updBtn.setButtonText(theme::u8("⬇ Nova versão ") + updater.latestVersion()); break;
+        case UpdateChecker::Failed:    updBtn.setButtonText(theme::u8("↻ Atualizações")); break;
+        default:                       updBtn.setButtonText(theme::u8("↻ Atualizações")); break;
+    }
+    const bool hot = updater.getState() == UpdateChecker::Available;
+    updBtn.getProperties().set("flat", !hot);
+    updBtn.setColour(TextButton::textColourOffId, hot ? theme::accent : theme::muted);
+    updBtn.repaint();
+}
+
 void MainComponent::timerCallback() {
     pages[currentPage]->tick();
+    if (updDelay > 0 && --updDelay == 0) updater.check();   // verifica sozinho alguns segundos depois de abrir
+    refreshUpdateButton();
     String s;
     if (auto* d = deviceManager.getCurrentAudioDevice()) {
         const double sr = d->getCurrentSampleRate();
@@ -973,8 +999,9 @@ void MainComponent::resized() {
     kitPrev.setBounds(inner.removeFromLeft(48).reduced(4));
     kitNext.setBounds(inner.removeFromRight(48).reduced(4));
     kitBtn.setBounds(inner.withHeight(34).translated(0, 4));
-    statusRect = Rectangle<int>(kitRect.getRight() + 30, 6, 290, 66);
     gearBtn.setBounds(header.getRight() - 64, 14, 48, 44);
+    updBtn.setBounds(header.getRight() - 64 - 186, 18, 178, 36);
+    statusRect = Rectangle<int>(kitRect.getRight() + 30, 6, juce::jmax(120, juce::jmin(290, updBtn.getX() - 10 - (kitRect.getRight() + 30))), 66);
 
     auto side = r.removeFromLeft(200).withTrimmedTop(14);
     for (int i = 0; i < 8; ++i) nav[i]->setBounds(side.removeFromTop(52));
