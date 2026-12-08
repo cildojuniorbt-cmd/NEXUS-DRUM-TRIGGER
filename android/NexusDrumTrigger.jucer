@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<JUCERPROJECT id="59GEnx" name="Nexus Drum Trigger" projectType="guiapp" version="0.5.0" bundleIdentifier="com.nexusworksdigital.drumtrigger" companyName="Nexus Works Digital" cppLanguageStandard="17" jucerFormatVersion="1" displaySplashScreen="0" defines="JUCE_WEB_BROWSER=0&#10;JUCE_USE_CURL=0&#10;JUCE_CORE_INCLUDE_JNI_HELPERS=1&#10;JUCE_APPLICATION_VERSION_STRING=&quot;0.5.0&quot;">
+<JUCERPROJECT id="59GEnx" name="Nexus Drum Trigger" projectType="guiapp" version="0.5.0" bundleIdentifier="com.nexusworksdigital.drumtrigger" companyName="Nexus Works Digital" cppLanguageStandard="17" jucerFormatVersion="1" displaySplashScreen="0" defines="JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1&#10;JUCE_WEB_BROWSER=0&#10;JUCE_USE_CURL=0&#10;JUCE_CORE_INCLUDE_JNI_HELPERS=1&#10;JUCE_APPLICATION_VERSION_STRING=&quot;0.5.0&quot;">
   <MAINGROUP id="mE44cg" name="NexusDrumTrigger">
     <GROUP id="YhJP3g" name="app">
       <FILE id="tqqRvr" name="Main.cpp" compile="1" resource="0" file="../app/Main.cpp"/>
