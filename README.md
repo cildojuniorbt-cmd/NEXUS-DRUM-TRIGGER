@@ -10,6 +10,10 @@ App de bateria eletrônica para uso ao vivo (Nexus Works Digital): 2 microfones 
   pela "impressão digital" do espectro e funciona com 2 peças juntas. **Calibrar** ensina ao app o som da sua bateria (8 batidas por peça).
   Botão **Acústico↔Kit** mistura o som real com o kit; kits prontos já mixados (EQ, compressor, reverb); **Anti-retorno** (experimental)
   tira dos microfones o som que o app toca nas caixas.
+  **Trigger no bumbo** (como o Yamaha EAD10): ligue um trigger no bumbo numa entrada e o microfone em outra. O bumbo
+  dispara só pelo trigger (com a força da batida) e o microfone fica só para o som acústico; o sinal do trigger nunca vai
+  para o som. Com 2 entradas o microfone é mono; com 3 ou mais, as entradas livres viram o par estéreo. Opção
+  **Outras peças pelo microfone**: caixa, chimbal, tons e prato também disparam pelo reconhecimento do espectro.
 - **Áudio** – interface, canais (até 8 entradas e 8 saídas), taxa e buffer (use 64–128 amostras).
 - **Aparência** – cores e fundo.
 
@@ -47,3 +51,6 @@ Sem placa de som/ASIO SDK o JUCE usa WASAPI no Windows; para ASIO defina `JUCE_A
 - Kits prontos novos: Acústico Nexus, Rock de Arena, Estúdio Seco e Sala Grande (os eletrônicos continuam).
 - **Kits Nexus 1 a 12** + surdos de marcação: 133 sons de replace/samples de bateria brasileira (sertanejo, forró, piseiro, gospel…), autorizados pelos autores. Os kits ficam em `sounds/nexus/sons.json` e aparecem no seletor de kits.
 - Origem dos sons: *Big Rusty Drums*, Karoryfer Samples, licença CC0 1.0 (domínio público). Veja `sounds/rusty/CREDITOS.txt`.
+
+## v0.4.4 · Trigger no bumbo no EAD
+- Novo modo da aba EAD igual ao Yamaha EAD10: bumbo por trigger físico + microfone só para o som (veja a aba EAD).

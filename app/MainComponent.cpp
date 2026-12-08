@@ -296,7 +296,18 @@ public:
         mix.add(theme::u8("Eletrônico"), 0, 1.5, 0.01, "", 1.0, 2, [&p] { return p.electronicLevel.load(); }, [&p](float v) { p.electronicLevel = v; }, changed);
         mix.add("Volume geral", 0, 1.2, 0.01, "", 0.9, 2, [&p] { return p.master.load(); }, [&p](float v) { p.master = v; }, changed);
 
-        for (auto* c : std::initializer_list<Component*>{&visual, &det, &sound, &tune, &lib, &input, &eq, &comp, &reverb, &mix, &testBtn, &calibBtn, &clearBtn, &afBtn, &learnBtn}) addAndMakeVisible(c);
+        for (auto* c : std::initializer_list<Component*>{&visual, &det, &sound, &tune, &lib, &input, &eq, &comp, &reverb, &mix, &testBtn, &calibBtn, &clearBtn, &afBtn, &learnBtn, &trigBtn, &trigIn, &micDetBtn}) addAndMakeVisible(c);
+        // Trigger no bumbo (como o Yamaha EAD10): bumbo pelo trigger físico, microfone só para o som
+        trigBtn.setButtonText(theme::u8("Trigger no bumbo"));
+        trigBtn.setClickingTogglesState(true);
+        trigBtn.setTooltip(theme::u8("Como o Yamaha EAD10: o bumbo dispara pelo trigger físico e o microfone fica só para o som acústico."));
+        trigBtn.onClick = [this, changed] { engine.params.eadKickTrigger = trigBtn.getToggleState(); updateTrigUi(); changed(); };
+        for (int i = 0; i < nexus::kMaxInputs; ++i) trigIn.addItem(theme::u8("Trigger: entrada ") + String(i + 1), i + 1);
+        trigIn.onChange = [this, changed] { if (trigIn.getSelectedId() > 0) engine.params.eadTrigInput = trigIn.getSelectedId() - 1; updateTrigUi(); changed(); };
+        micDetBtn.setButtonText(theme::u8("Outras peças pelo microfone"));
+        micDetBtn.setClickingTogglesState(true);
+        micDetBtn.setTooltip(theme::u8("Desligado = igual ao EAD10 (só o bumbo dispara). Ligado = caixa, chimbal, tons e prato também disparam pelo microfone."));
+        micDetBtn.onClick = [this, changed] { engine.params.eadMicDetect = micDetBtn.getToggleState(); changed(); };
         det.zone = sound.zone = tune.zone = lib.zone = true;
         for (int i = 0; i < nexus::kNumZones; ++i) {
             zoneBtn[i].setClickingTogglesState(true); zoneBtn[i].setRadioGroupId(202);
@@ -333,8 +344,19 @@ public:
         visual.selected = i; det.setPad(i); sound.setPad(i); tune.setPad(i); lib.setPad(i);
         refresh();
     }
-    void setInputs(int n) override { input.setCount(n, true); }
+    void setInputs(int n) override { inputs = n; updateTrigUi(); }
+    void updateTrigUi() {
+        const bool on = engine.params.eadKickTrigger.load();
+        const int ti = jlimit(0, nexus::kMaxInputs - 1, engine.params.eadTrigInput.load());
+        trigBtn.setToggleState(on, dontSendNotification);
+        trigIn.setSelectedId(ti + 1, dontSendNotification);
+        micDetBtn.setToggleState(engine.params.eadMicDetect.load(), dontSendNotification);
+        trigIn.setEnabled(on); micDetBtn.setEnabled(on);
+        const bool active = on && inputs >= 2;
+        input.setCount(inputs, true, active ? jmin(ti, inputs - 1) : -1);
+    }
     void refresh() override {
+        updateTrigUi();
         det.refresh(); sound.refresh(); tune.refresh(); lib.refresh();
         eq.refresh(); comp.refresh(); reverb.refresh(); mix.refresh(); curve.repaint();
         comp.power->setToggleState(engine.params.compOn.load(), dontSendNotification);
@@ -358,6 +380,8 @@ public:
         auto r = getLocalBounds();
         auto right = r.removeFromRight(300); r.removeFromRight(10);
         input.setBounds(right.removeFromTop(150)); right.removeFromTop(10);
+        { auto row = right.removeFromTop(30); trigBtn.setBounds(row.removeFromLeft(150).reduced(1, 0)); row.removeFromLeft(4); trigIn.setBounds(row); }
+        right.removeFromTop(4); micDetBtn.setBounds(right.removeFromTop(30).reduced(1, 0)); right.removeFromTop(10);
         det.setBounds(right.removeFromTop(350)); right.removeFromTop(10);
         lib.setBounds(right);
         auto D = r.removeFromBottom(140); r.removeFromBottom(8);
@@ -380,8 +404,9 @@ private:
     DrumVisual visual; DetectionCard det; SoundPanel sound; TuneCard tune; LibraryCard lib; InputCard input;
     KnobCard eq, comp, reverb, mix;
     EqCurve curve;
-    int selected = 0, learnTicks = 0;
-    TextButton zoneBtn[nexus::kNumZones], testBtn, calibBtn, clearBtn, afBtn, learnBtn;
+    int selected = 0, learnTicks = 0, inputs = 2;
+    TextButton zoneBtn[nexus::kNumZones], testBtn, calibBtn, clearBtn, afBtn, learnBtn, trigBtn, micDetBtn;
+    ComboBox trigIn;
 };
 
 // ============================================================================
@@ -393,7 +418,7 @@ public:
         addAndMakeVisible(card);
         card.addAndMakeVisible(selector);
         help.setText(theme::u8("Como ligar: use uma interface de áudio e escolha o driver dela acima (no Windows, ASIO ou WASAPI de baixa latência; no Mac, CoreAudio). Ative as entradas que for usar (até 8). "
-                               "No Trigger (módulo virtual), cada pad escolhe a entrada que ouve; com 2 entradas você usa 2 pads, com 8 usa a bateria inteira. No EAD, as entradas 1 e 2 são o par estéreo de microfones. "
+                               "No Trigger (módulo virtual), cada pad escolhe a entrada que ouve; com 2 entradas você usa 2 pads, com 8 usa a bateria inteira. No EAD, as entradas 1 e 2 são o par estéreo de microfones; com Trigger no bumbo ligado, uma entrada recebe o trigger do bumbo (como no Yamaha EAD10) e as outras ficam para os microfones. "
                                "Triggers/pads piezo (ex.: Roland) entram na entrada de instrumento (Hi-Z) com o phantom power DESLIGADO. Saídas: em cada pad você escolhe se ele sai no mix estéreo ou numa saída própria (Trigger: só L ou só R, para separar na mesa; Bateria eletrônica: até 8 saídas, uma por peça, para gravar separado). Ative as saídas da interface aqui em cima. Para tocar ao vivo, deixe o buffer em 64 a 128 amostras. Se ouvir estalos, aumente o buffer."), dontSendNotification);
         help.setFont(theme::font(13.5f)); help.setColour(Label::textColourId, theme::muted); help.setJustificationType(Justification::topLeft);
         card.addAndMakeVisible(help);

@@ -85,6 +85,11 @@ struct EngineParams {
     std::atomic<float> profile[kNumZones][kBands];   // impressão digital de cada peça (0 = usar o padrão)
     std::atomic<float> blend{0.5f};          // 0 = só acústico, 1 = só kit eletrônico
     std::atomic<bool> antiFeedback{false};   // tira do microfone o som que o app toca nas caixas
+    // EAD com trigger no bumbo (como o Yamaha EAD10): o bumbo dispara por um trigger físico numa entrada própria,
+    // e o(s) microfone(s) ficam só para o som acústico. O trigger nunca vai para o som.
+    std::atomic<bool> eadKickTrigger{false};
+    std::atomic<int> eadTrigInput{1};        // entrada do trigger (0 = entrada 1; padrão: entrada 2)
+    std::atomic<bool> eadMicDetect{false};   // também reconhecer as outras peças pelo microfone (o bumbo vem só do trigger)
     std::atomic<int> previewSound{-1};
 
     EngineParams() {
@@ -147,7 +152,7 @@ public:
         fs = sampleRate;
         bank.build(fs);
         for (int i = 0; i < kNumPads; ++i) { det[i].prepare(fs); det[i].setRecentWindowMs(12.0f); }
-        sdet.prepare(fs); aec[0].prepare(1024); aec[1].prepare(1024); prevOut = 0.0f;
+        sdet.prepare(fs); kdet.prepare(fs); aec[0].prepare(1024); aec[1].prepare(1024); prevOut = 0.0f;
         for (auto& h : zoneHold) h = 0;
         calSeen = -1; calN = 0;
         eq.prepare(fs); for (auto& q : chEq) q.prepare(fs); for (auto& v : chEqSet) v[0] = v[1] = v[2] = 0.0f; comp.prepare(fs); reverb.prepare(fs); meq.prepare(fs); mcomp.prepare(fs); delay.prepare(fs);
@@ -166,6 +171,17 @@ public:
         const Mode mode = static_cast<Mode>(params.mode.load(std::memory_order_relaxed));
         const bool hybrid = mode == Mode::Hybrid;
         nIn = std::min(nIn, kMaxInputs);
+        // EAD: quais entradas são microfone e qual é o trigger do bumbo
+        kickTrig = hybrid && params.eadKickTrigger.load() && nIn >= 2;
+        micDetect = !kickTrig || params.eadMicDetect.load();
+        const int trigIn = kickTrig ? std::min(nIn - 1, std::max(0, params.eadTrigInput.load())) : -1;
+        int micA = 0, micB = nIn >= 2 ? 1 : 0;
+        if (kickTrig) {
+            micA = trigIn == 0 ? 1 : 0;
+            micB = micA;
+            for (int c = micA + 1; c < nIn; ++c) if (c != trigIn) { micB = c; break; }
+        }
+        if (kickTrig) kdet.configure(settingsOf(params.zone[0]));
 
         const int active = std::min(kNumPads, std::max(1, params.activePads.load()));
         int chan[kNumPads];
@@ -244,13 +260,20 @@ public:
                 for (int c = 0; c < kMaxInputs; ++c)
                     if (std::fabs(x[c]) > 0.03f) { status.learnedInput.store(c); params.learn.store(false); break; }
             }
-            if (aecOn) { for (int c = 0; c < 2; ++c) x[c] = aec[c].process(prevOut, x[c], true); }
+            if (aecOn) { x[micA] = aec[0].process(prevOut, x[micA], true); if (micB != micA) x[micB] = aec[1].process(prevOut, x[micB], true); }
 
             // 1) detecção
             if (hybrid) {
                 // EAD: os 2 microfones viram um par estéreo; a soma é analisada pelo espectro (bumbo, caixa, chimbal, tons, prato)
-                const float m = nIn >= 2 ? 0.5f * (x[0] + x[1]) : x[0];
+                const float m = micB != micA ? 0.5f * (x[micA] + x[micB]) : x[micA];
                 for (auto& h : zoneHold) if (h > 0) --h;
+                if (kickTrig) { // bumbo pelo trigger físico (a força vem do pico do trigger)
+                    const TriggerEvent ev = kdet.process(x[trigIn]);
+                    if (ev.fired) {
+                        if (params.learn.load() && params.calibZone.load() < 0) { status.learnedZone.store(0); params.learn.store(false); }
+                        fire(params.zone[0], 0, ev.velocity);
+                    }
+                }
                 SpectralHit sh;
                 if (sdet.process(m, sh)) onSpectral(sh);
             } else {
@@ -280,8 +303,8 @@ public:
             // 3) microfones acústicos (só na aba EAD): Mic 1 = esquerda, Mic 2 = direita
             float aL = 0.0f, aR = 0.0f;
             if (hybrid) {
-                const float l = x[0] * acLvl;
-                const float r = (nIn >= 2 ? x[1] : x[0]) * acLvl;
+                const float l = x[micA] * acLvl;
+                const float r = x[micB] * acLvl;
                 const float mid = 0.5f * (l + r), side = 0.5f * (l - r) * width;
                 aL = mid + side; aR = mid - side;
                 eq.process(aL, aR);
@@ -335,9 +358,9 @@ private:
     };
 
     void onSpectral(const SpectralHit& sh) {
-        if (params.learn.load() && params.calibZone.load() < 0) {
+        if (params.learn.load() && params.calibZone.load() < 0 && micDetect) {
             int best = -1; float bl = 0.0f;
-            for (int j = 0; j < sh.count; ++j) if (sh.level[j] > bl) { bl = sh.level[j]; best = sh.zone[j]; }
+            for (int j = 0; j < sh.count; ++j) if (!(kickTrig && sh.zone[j] == 0) && sh.level[j] > bl) { bl = sh.level[j]; best = sh.zone[j]; }
             if (best >= 0) { status.learnedZone.store(best); params.learn.store(false); }
         }
         const int cal = params.calibZone.load();
@@ -355,8 +378,10 @@ private:
             }
             return;
         }
+        if (!micDetect) return;                 // modo trigger: o microfone só serve para o som
         for (int j = 0; j < sh.count; ++j) {
             const int z = sh.zone[j];
+            if (kickTrig && z == 0) continue;   // o bumbo vem do trigger, nunca do microfone
             PadParams& zp = params.zone[z];
             if (zoneHold[z] > 0) continue;
             const float lvl = sh.level[j] * dbToLin(zp.inputGainDb.load());
@@ -440,6 +465,8 @@ private:
     unsigned rrCounter[SoundBank::kMaxSounds] = {};
     TriggerDetector det[kNumPads];
     SpectralDetector sdet;
+    TriggerDetector kdet;                   // trigger do bumbo no modo EAD com trigger
+    bool kickTrig = false, micDetect = true;
     EchoCanceller aec[2];
     float prevOut = 0.0f;
     int zoneHold[kNumZones] = {};

@@ -30,6 +30,7 @@ inline std::vector<ParamEntry> makeParamTable(nexus::EngineParams& p) {
     for (int z = 0; z < nexus::kNumZones; ++z)
         for (int b = 0; b < nexus::kBands; ++b) F("prof" + juce::String(z) + "_" + juce::String(b), p.profile[z][b]);
     F("blend", p.blend); B("antiFeedback", p.antiFeedback);
+    B("eadKickTrig", p.eadKickTrigger); I("eadTrigIn", p.eadTrigInput); B("eadMicDetect", p.eadMicDetect);
     F("mEqLow", p.mEqLowDb); F("mEqMid", p.mEqMidDb); F("mEqHigh", p.mEqHighDb); B("mEqOn", p.mEqOn);
     F("mCompThr", p.mCompThresholdDb); F("mCompRatio", p.mCompRatio); F("mCompAtt", p.mCompAttackMs);
     F("mCompRel", p.mCompReleaseMs); F("mCompMakeup", p.mCompMakeupDb); B("mCompOn", p.mCompOn);

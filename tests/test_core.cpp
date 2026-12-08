@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
+#include <memory>
 
 using namespace nexus;
 
@@ -239,6 +240,84 @@ int main() {
         auto c = silence(1); addHit(c[0], 4800, 0.6f, 80.0f);
         Run r = run(e, c);
         CHECK(r.hits[0] + r.hits[1] + r.hits[2] + r.hits[3] + r.hits[4] + r.hits[5] >= 1 && r.finite, "EAD com microfone mono também detecta");
+    }
+    // ---------------- EAD com trigger no bumbo (como o Yamaha EAD10)
+    {
+        auto kickMic = [&](std::vector<float>& b, size_t at, float a) { // bumbo ouvido pelo microfone
+            for (size_t i = 0; i < 9600 && at + i < b.size(); ++i) { const float t = static_cast<float>(i) / static_cast<float>(FS); b[at + i] += a * std::sin(2.0f * static_cast<float>(kPi) * 70.0f * t) * std::exp(-t / 0.08f); }
+        };
+        auto snareMic = [&](std::vector<float>& b, size_t at, float a) {
+            uint32_t r = 777u; Biquad hp, lp; hp.setHighpass(FS, 2500.0); lp.setLowpass(FS, 6000.0);
+            for (size_t i = 0; i < 9600 && at + i < b.size(); ++i) {
+                r = r * 1664525u + 1013904223u; const float w = (static_cast<float>((r >> 8) & 0xFFFF) / 32768.0f) - 1.0f;
+                const float t = static_cast<float>(i) / static_cast<float>(FS);
+                b[at + i] += a * (0.6f * std::sin(2.0f * static_cast<float>(kPi) * 220.0f * t) * std::exp(-t / 0.05f) + 0.8f * lp.process(hp.process(w)) * std::exp(-t / 0.09f));
+            }
+        };
+        auto mk = [&](bool micDetect, int trigIn = 1) {
+            auto e = std::make_unique<Engine>(); setup(*e); e->params.mode = static_cast<int>(Mode::Hybrid);
+            e->params.eadKickTrigger = true; e->params.eadTrigInput = trigIn; e->params.eadMicDetect = micDetect;
+            e->params.compOn = false; e->params.reverbWet = 0.0f;
+            return e;
+        };
+        auto zoneHits = [&](Engine& e, int z) { return e.status.hitCount[z].load(); };
+
+        { // 3 batidas no trigger (entrada 2), microfone tocando bumbo e caixa: só o trigger dispara o bumbo
+            auto e = mk(false);
+            auto c = silence(2);
+            for (int k = 0; k < 3; ++k) { addHit(c[1], 4800 + static_cast<size_t>(k) * 14400, 0.5f - 0.12f * static_cast<float>(k), 90.0f); kickMic(c[0], 4800 + static_cast<size_t>(k) * 14400, 0.4f); }
+            snareMic(c[0], 60000, 0.5f);
+            run(*e, c);
+            CHECK(zoneHits(*e, 0) == 3, "EAD+trigger: cada batida no trigger dispara o bumbo uma vez");
+            unsigned others = 0; for (int z = 1; z < kNumZones; ++z) others += zoneHits(*e, z);
+            CHECK(others == 0, "EAD+trigger (só bumbo): microfone não dispara nenhuma peça, como no EAD10");
+            CHECK(e->status.lastVelocity[0].load() < 0.95f, "EAD+trigger: força do bumbo segue o trigger (batida fraca = velocity menor)");
+        }
+        { // microfone sozinho tocando bumbo alto: sem trigger, não dispara
+            auto e = mk(false);
+            auto c = silence(2); kickMic(c[0], 4800, 0.8f);
+            run(*e, c);
+            CHECK(zoneHits(*e, 0) == 0, "EAD+trigger: bumbo no microfone NÃO dispara (só o trigger dispara)");
+        }
+        { // trigger não vai para o som: só o microfone sai como acústico
+            auto e = mk(false); e->params.electronicLevel = 0.0f; e->params.acousticLevel = 1.0f;
+            auto c = silence(2); addHit(c[1], 4800, 0.9f, 90.0f);
+            Run r = run(*e, c);
+            CHECK(r.outPeak < 0.0005f && zoneHits(*e, 0) == 1, "EAD+trigger: o sinal do trigger não aparece no som acústico");
+            auto e2 = mk(false); e2->params.electronicLevel = 0.0f; e2->params.acousticLevel = 1.0f; e2->params.stereoWidth = 1.0f;
+            auto c2 = silence(2); for (size_t i = 0; i < N; ++i) c2[0][i] = 0.002f * std::sin(0.05f * static_cast<float>(i));
+            Run r2 = run(*e2, c2);
+            CHECK(r2.peakL > 0.0015f && std::fabs(r2.peakL - r2.peakR) < 0.0001f, "EAD+trigger com 2 entradas: microfone mono no centro (E = D)");
+        }
+        { // com reconhecimento pelo mic: caixa vem do microfone, bumbo só do trigger (sem disparo dobrado)
+            auto e = mk(true);
+            auto c = silence(2);
+            addHit(c[1], 4800, 0.5f, 90.0f); kickMic(c[0], 4800, 0.5f);
+            snareMic(c[0], 40000, 0.5f);
+            run(*e, c);
+            CHECK(zoneHits(*e, 0) == 1, "EAD+trigger+mic: bumbo dispara uma vez só (trigger), mesmo com o mic ouvindo o bumbo");
+            CHECK(zoneHits(*e, 1) >= 1, "EAD+trigger+mic: caixa reconhecida pelo microfone");
+        }
+        { // 3 entradas: trigger na entrada 3, microfones estéreo nas entradas 1 e 2
+            auto e = mk(false, 2); e->params.electronicLevel = 0.0f; e->params.acousticLevel = 1.0f; e->params.stereoWidth = 1.0f;
+            auto c = silence(3); for (size_t i = 0; i < N; ++i) c[0][i] = 0.002f * std::sin(0.05f * static_cast<float>(i));
+            addHit(c[2], 4800, 0.6f, 90.0f);
+            Run r = run(*e, c);
+            CHECK(zoneHits(*e, 0) == 1 && r.peakL > 0.0015f && r.peakR < 0.0001f, "EAD+trigger com 3 entradas: trigger na 3, mics estéreo E/D nas 1 e 2");
+        }
+        { // Aprender: batida no trigger seleciona o bumbo
+            auto e = mk(false); e->params.learn = true;
+            auto c = silence(2, 24000); addHit(c[1], 4800, 0.6f, 90.0f);
+            run(*e, c);
+            CHECK(e->status.learnedZone.load() == 0 && !e->params.learn.load(), "EAD+trigger: Aprender com batida no trigger seleciona o bumbo");
+        }
+        { // 1 entrada só: o modo trigger desliga sozinho e o EAD volta a funcionar pelo microfone
+            auto e = mk(false);
+            auto c = silence(1); addHit(c[0], 4800, 0.6f, 80.0f);
+            Run r = run(*e, c);
+            unsigned all = 0; for (int z = 0; z < kNumZones; ++z) all += zoneHits(*e, z);
+            CHECK(all >= 1 && r.finite, "EAD+trigger com 1 entrada: volta ao reconhecimento pelo microfone");
+        }
     }
     { // mistura acústico <-> kit
         auto peakWith = [&](float blend) {
