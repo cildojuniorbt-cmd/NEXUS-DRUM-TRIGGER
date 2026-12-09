@@ -149,6 +149,7 @@ struct EngineParams {
 // Medidores e eventos para a interface.
 struct EngineStatus {
     std::atomic<float> inputLevel[kMaxInputs]{};
+    std::atomic<float> inputHold[kMaxInputs]{};   // pico guardado até a tela ler (DETECTAR entrada)
     std::atomic<float> lastVelocity[kNumPads]{};
     std::atomic<unsigned> hitCount[kNumPads]{};
     std::atomic<float> outputLevel{0.0f};
@@ -496,7 +497,10 @@ public:
             outMeter = std::max(outMeter * 0.9995f, std::max(std::fabs(L), std::fabs(R)));
         }
 
-        for (int c = 0; c < kMaxInputs; ++c) status.inputLevel[c].store(inPeak[c], std::memory_order_relaxed);
+        for (int c = 0; c < kMaxInputs; ++c) {
+            status.inputLevel[c].store(inPeak[c], std::memory_order_relaxed);
+            if (inPeak[c] > status.inputHold[c].load(std::memory_order_relaxed)) status.inputHold[c].store(inPeak[c], std::memory_order_relaxed);
+        }
         status.outputLevel.store(outMeter, std::memory_order_relaxed);
         status.gainReductionDb.store(gr, std::memory_order_relaxed);
         status.limiterDb.store(limiter.reductionDb(), std::memory_order_relaxed);

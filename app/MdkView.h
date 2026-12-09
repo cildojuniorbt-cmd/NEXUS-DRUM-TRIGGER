@@ -572,8 +572,10 @@ public:
         viewSel.get = [this] { return canais ? 1 : 0; }; viewSel.set = [this](int v) { canais = v == 1; };
         viewSel.onChange = [this] { updateVisibility(); repaint(); };
         inPrev.fontSize = inNext.fontSize = sPrev.fontSize = sNext.fontSize = 20.0f;
-        inPrev.onClick = [this] { auto& p = e.params.pad[sel]; p.inputChannel = (p.inputChannel.load() + nexus::kMaxInputs - 1) % nexus::kMaxInputs; host.changed(); repaint(); };
-        inNext.onClick = [this] { auto& p = e.params.pad[sel]; p.inputChannel = (p.inputChannel.load() + 1) % nexus::kMaxInputs; host.changed(); repaint(); };
+        inPrev.onClick = [this] { stepInput(-1); };
+        inNext.onClick = [this] { stepInput(+1); };
+        inPick.style = Button::Flat; inPick.fontSize = 13.5f; addAndMakeVisible(inPick);
+        inPick.onClick = [this] { inputMenu(); };
         sens.setup("SENSIBILIDADE", -12, 24, 0, [this] { return e.params.pad[sel].inputGainDb.load(); }, [this](float v) { e.params.pad[sel].inputGainDb = v; }, [](float v) { return dbText(v); });
         thr.setup("LIMIAR", -60, 0, -36, [this] { return e.params.pad[sel].thresholdDb.load(); }, [this](float v) { e.params.pad[sel].thresholdDb = v; }, [](float v) { return dbText(v, 0); });
         for (auto* s : {&sens, &thr}) s->onChange = [this] { host.changed(); repaint(); };
@@ -595,10 +597,28 @@ public:
     std::function<void()> openSetupAudio;
     int sel = 1;
 
-    void select(int i) { sel = juce::jlimit(0, nexus::kNumPads - 1, i); placeSwap(); tune.repaint(); repaint(); }
+    void select(int i) { sel = juce::jlimit(0, nexus::kNumPads - 1, i); learnPad = -1; updateVisibility(); updateInText(); tune.repaint(); repaint(); }
     bool isOh(int p) const { return e.params.ohEnabled.load() && p >= 7; }
     void refresh() override { repaint(); list.repaint(); }
     void tick() override {
+        if (learnPad >= 0) {   // DETECTAR: a entrada que mais sobe quando o baterista toca a peça
+            const int nIn = numIns();
+            int best = -1; float bv = 0.0f, second = 0.0f;
+            float now[nexus::kMaxInputs] = {};
+            for (int c = 0; c < nIn; ++c) {
+                now[c] = e.status.inputHold[c].exchange(0.0f);
+                const float v = now[c] - 3.0f * base[c];
+                if (v > bv) { second = bv; bv = v; best = c; } else if (v > second) second = v;
+            }
+            if (best >= 0 && now[best] > 0.05f && bv > 0.0f && bv > second * 1.6f) {
+                e.params.pad[learnPad].inputChannel = best;
+                learnMsg = padName(learnPad) + u8(" agora está na entrada ") + juce::String(best + 1) + u8(" ✓");
+                learnPad = -1; learnMsgT = 120; host.changed(); repaint();
+            } else if (--learnT <= 0) { learnPad = -1; learnMsg = u8("Nenhuma batida detectada: confira o cabo e o ganho da interface"); learnMsgT = 150; repaint(); }
+            else for (int c = 0; c < nIn; ++c) base[c] = base[c] * 0.9f + juce::jmin(now[c], 0.05f) * 0.1f;
+        }
+        if (learnMsgT > 0 && --learnMsgT == 0) { learnMsg = {}; repaint(sideRect); }
+        updateInText();
         bool any = false;
         for (int p = 0; p < nexus::kNumPads; ++p) {
             const unsigned hc = e.status.hitCount[p].load();
@@ -660,8 +680,12 @@ public:
                              + u8("), então chimbal aberto, fechado e meio-aberto soam naturais."), n.reduced(12).toNearestInt(), juce::Justification::topLeft, 6);
             return;
         }
-        auto inl = r.removeFromTop(40);
-        label(g, "Entrada " + juce::String(e.params.pad[sel].inputChannel.load() + 1) + " da interface", inl.reduced(48, 0), body(13.0f), muted, juce::Justification::centred);
+        r.removeFromTop(40);
+        if (learnMsg.isNotEmpty() || e.params.pad[sel].inputChannel.load() >= numIns()) {
+            const bool warn = learnMsg.isEmpty();
+            label(g, warn ? u8("A entrada ") + juce::String(e.params.pad[sel].inputChannel.load() + 1) + u8(" não existe: sua interface tem ") + juce::String(numIns()) + u8(" entradas ativas")
+                          : learnMsg, r.withHeight(16).translated(0, 12), body(11.5f), warn ? amber : accent, juce::Justification::centred);
+        }
         r.removeFromTop(8);
         { auto m = r.removeFromTop(10).toFloat();
           const int ic = juce::jlimit(0, nexus::kMaxInputs - 1, e.params.pad[sel].inputChannel.load());
@@ -684,7 +708,7 @@ public:
         sideRect = r.withTrimmedLeft(794);
         list.setBounds(r);
         auto s = sideRect.reduced(16, 14); s.removeFromTop(36);
-        auto inl = s.removeFromTop(40); inPrev.setBounds(inl.removeFromLeft(40)); inNext.setBounds(inl.removeFromRight(40));
+        auto inl = s.removeFromTop(40); inPrev.setBounds(inl.removeFromLeft(40)); inNext.setBounds(inl.removeFromRight(40)); inPick.setBounds(inl.reduced(6, 0));
         s.removeFromTop(18 + 10);
         sens.setBounds(s.removeFromTop(46)); s.removeFromTop(8); thr.setBounds(s.removeFromTop(46)); s.removeFromTop(16);
         s.removeFromTop(20); auto sr = s.removeFromTop(48);
@@ -754,6 +778,7 @@ private:
     void updateVisibility() {
         list.setVisible(canais);
         for (auto* c : std::initializer_list<juce::Component*>{&inPrev, &inNext, &sens, &thr, &sPrev, &sNext, &test, &sPick, &tune}) c->setVisible(!canais);
+        inPick.setVisible(!canais && !isOh(sel));
         placeSwap();
         repaint();
     }
@@ -771,7 +796,50 @@ private:
     juce::Rectangle<int> kitRect, sideRect;
     Selector ohSel, viewSel;
     Button inPrev{u8("‹")}, inNext{u8("›")}, sPrev{u8("‹")}, sNext{u8("›")}, test{u8("▶ TESTAR")};
-    Button sPick{"", Button::Flat}, swap{u8("♪ TROCAR SOM ▾")};
+    Button sPick{"", Button::Flat}, swap{u8("♪ TROCAR SOM ▾")}, inPick{"", Button::Flat};
+    int learnPad = -1, learnT = 0, learnMsgT = 0;
+    float base[nexus::kMaxInputs] = {};
+    juce::String learnMsg;
+    int numIns() const {
+        if (auto* dev = host.dm.getCurrentAudioDevice()) return juce::jlimit(1, nexus::kMaxInputs, dev->getActiveInputChannels().countNumberOfSetBits());
+        return 2;
+    }
+    void updateInText() {
+        const juce::String t = learnPad >= 0 ? u8("◎ TOQUE A PEÇA AGORA…")
+                                             : u8("ENTRADA ") + juce::String(e.params.pad[sel].inputChannel.load() + 1) + u8(" DA INTERFACE  ▾");
+        if (inPick.getButtonText() != t) { inPick.setButtonText(t); inPick.active = learnPad >= 0; inPick.repaint(); }
+    }
+    void stepInput(int d) {
+        auto& p = e.params.pad[sel];
+        const int n = numIns();
+        p.inputChannel = ((juce::jlimit(0, n - 1, p.inputChannel.load()) + d) % n + n) % n;
+        learnMsg = {}; host.changed(); updateInText(); repaint();
+    }
+    void startLearn() {
+        learnPad = sel; learnT = 30 * 10; learnMsg = {};
+        for (int c = 0; c < nexus::kMaxInputs; ++c) { e.status.inputHold[c] = 0.0f; base[c] = juce::jmin(e.status.inputLevel[c].load(), 0.05f); }
+        updateInText(); repaint();
+    }
+    void inputMenu() {
+        const int n = numIns();
+        juce::PopupMenu m;
+        m.addSectionHeader(padName(sel) + u8(" · qual entrada da interface?"));
+        m.addItem(1000, u8("◎ DETECTAR: escolha isto e toque a peça"));
+        m.addSeparator();
+        for (int c = 0; c < n; ++c) {
+            juce::String usado;
+            for (int q = 0; q < nexus::kNumPads; ++q) if (q != sel && !isOh(q) && e.params.pad[q].inputChannel.load() == c) usado += (usado.isEmpty() ? "" : ", ") + padName(q);
+            m.addItem(1 + c, u8("Entrada ") + juce::String(c + 1) + (usado.isEmpty() ? juce::String() : u8("   · também em: ") + usado), true, e.params.pad[sel].inputChannel.load() == c);
+        }
+        m.addSeparator();
+        m.addItem(998, u8("Sua interface tem ") + juce::String(n) + u8(" entradas ativas"), false);
+        m.addItem(999, u8("Mais entradas: Setup › Áudio (no Windows, use o driver ASIO da interface)"));
+        m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&inPick), [this](int r) {
+            if (r == 1000) startLearn();
+            else if (r == 999) { if (openSetupAudio) openSetupAudio(); }
+            else if (r >= 1 && r <= nexus::kMaxInputs) { e.params.pad[sel].inputChannel = r - 1; learnMsg = {}; host.changed(); updateInText(); repaint(); }
+        });
+    }
     Slider tune;
     Slider sens, thr;
     ChannelList list;
@@ -1220,7 +1288,7 @@ public:
                                                                  : (am > 0.05f ? "mic +" : (am < -0.05f ? "kit +" : "")) + juce::String(std::abs(am), 1).replaceCharacter('.', ',') + " ms";
               label(g, st, alignSl.getBounds().translated(0, -22).withHeight(18).withTrimmedLeft(alignSl.getWidth() - 200), mono(12.0f), e.params.autoAlign.load() ? amber : accent, juce::Justification::centredRight);
               label(g, "FASE", phaseT.getBounds().translated(-46, 0).withWidth(42), raj(12.5f), dim, juce::Justification::centredRight); }
-            label(g, u8("No Módulo, cada peça escolhe a entrada dela na tela da bateria (‹ ›)."), chRect.reduced(18, 12).removeFromBottom(18), body(12.0f), dim);
+            label(g, u8("No Módulo: toque numa peça e use ENTRADA ▾ (ou DETECTAR) para ligar ela a qualquer entrada."), chRect.reduced(18, 12).removeFromBottom(18), body(12.0f), dim);
         } else if (tab == 1) {
             box(g, c.toFloat());
             auto r = c.reduced(18, 12);
