@@ -162,7 +162,8 @@ void MainComponent::showKitMenu(Component* target) {
 }
 
 std::vector<MainComponent::OnlinePack> MainComponent::onlinePacks() {
-    return {{"naked", "Naked Drums", String::fromUTF8(u8"Yamaha, 2 caixas, 5 tons, 8 pratos"), 33},
+    return {{"nexus", String::fromUTF8(u8"★ Kit Nexus"), String::fromUTF8(u8"bumbo Muldjord + caixa, tons e pratos Naked"), 27},
+            {"naked", "Naked Drums", String::fromUTF8(u8"Yamaha, 2 caixas, 5 tons, 8 pratos"), 33},
             {"drs", "DRS Kit", String::fromUTF8(u8"kit feito à mão, 3 tons, 2 ataques"), 23},
             {"muldjord", "Muldjord Kit", String::fromUTF8(u8"rock, 4 tons, 2 conduções, china"), 26}};
 }
