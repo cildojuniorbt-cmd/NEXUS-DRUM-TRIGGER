@@ -1371,20 +1371,23 @@ public:
 private:
     juce::Rectangle<int> chRow(int k) const { auto r = chRect.reduced(18, 12); r.removeFromTop(34); return r.withTrimmedTop(k * 92).withHeight(86); }
     int inputOf(int k) const { return k == 0 ? e.params.eadTrigInput.load() : (k == 1 ? e.params.eadMicInput.load() : e.params.eadMic2Input.load()); }
-    void stepIn(int k, int d) {
+    void stepIn(int k, int d) {   // troca a entrada; se outra função já usa a nova, as duas trocam de lugar (ex.: trigger 2 ↔ mic 1)
         int nIn = nexus::kMaxInputs;
         if (auto* dev = host.dm.getCurrentAudioDevice()) nIn = juce::jlimit(1, nexus::kMaxInputs, dev->getActiveInputChannels().countNumberOfSetBits());
-        const int allowNone = k == 2 ? 1 : 0;
-        int v = inputOf(k);
-        for (int i = 0; i < nIn + 2; ++i) {
-            v += d;
-            if (v >= nIn) v = allowNone ? -1 : 0;
-            if (v < (allowNone ? -1 : 0)) v = nIn - 1;
-            if (v == -1) break;
-            bool used = false; for (int o = 0; o < 3; ++o) if (o != k && inputOf(o) == v) used = true;
-            if (!used) break;
+        const int lo = k == 2 ? -1 : 0;
+        const int old = inputOf(k);
+        int v = old + d;
+        if (v >= nIn) v = lo;
+        if (v < lo) v = nIn - 1;
+        auto ref = [this](int q) -> std::atomic<int>& { return q == 0 ? e.params.eadTrigInput : (q == 1 ? e.params.eadMicInput : e.params.eadMic2Input); };
+        if (k == 2) {   // mic 2 (opcional): pula as entradas do trigger e do mic principal
+            for (int i = 0; i < nIn + 1 && v >= 0 && (v == inputOf(0) || v == inputOf(1)); ++i) { v += d; if (v >= nIn) v = -1; if (v < -1) v = nIn - 1; }
+        } else {
+            const int other = k == 0 ? 1 : 0;
+            if (inputOf(other) == v) ref(other) = old;   // trigger e microfone trocam de lugar
+            if (inputOf(2) == v) ref(2) = -1;
         }
-        (k == 0 ? e.params.eadTrigInput : (k == 1 ? e.params.eadMicInput : e.params.eadMic2Input)) = v;
+        ref(k) = v;
         host.changed(); repaint();
     }
     juce::String updText() const {
