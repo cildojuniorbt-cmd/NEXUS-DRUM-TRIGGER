@@ -1,4 +1,4 @@
-# Nexus Drum Trigger · visual Nexus MDK1
+# Nexus MDK1 · Hybrid Drum Module
 
 App de bateria para uso ao vivo (Nexus Works Digital). A partir da versão 0.5.0 a interface é o **Nexus MDK1**:
 moldura de módulo com fita de LED (cor e efeito no Setup), feita para mouse e toque (sliders e chaves, sem botões giratórios).
@@ -49,8 +49,8 @@ Sem placa de som/ASIO SDK o JUCE usa WASAPI no Windows; para ASIO defina `JUCE_A
 - **MIDI**: entrada (módulo/teclado dispara os pads), saída (cada batida envia uma nota), notas editáveis por peça com "Aprender".
 
 ## Instalação
-- **Windows:** baixe `NexusDrumTrigger-Setup.exe` na página de Releases e execute. Ele cria atalhos no Menu Iniciar (e na área de trabalho, se quiser) e pode ser desinstalado em Configurações › Aplicativos.
-- **Mac:** abra `NexusDrumTrigger-macOS.dmg` e arraste o app para **Aplicativos**. Na primeira vez, clique com o botão direito no app e escolha **Abrir**.
+- **Windows:** baixe `NexusMDK1-Setup.exe` na página de Releases e execute. Ele cria atalhos no Menu Iniciar (e na área de trabalho, se quiser) e pode ser desinstalado em Configurações › Aplicativos.
+- **Mac:** abra `NexusMDK1-macOS.dmg` e arraste o app para **Aplicativos**. Na primeira vez, clique com o botão direito no app e escolha **Abrir**.
 
 ## v0.4.3 · Sons acústicos gravados
 - 16 sons de bateria acústica gravada (bumbo 24", caixa 14" com rimshot e aro lateral, chimbal fechado/meio-aberto/aberto/pedal, 4 tons, ataque, condução, cúpula e china), cada um com **várias camadas de força** e **variações** que se alternam (sem efeito "metralhadora"), em estéreo.

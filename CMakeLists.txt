@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(NexusDrumTrigger VERSION 0.9.4 LANGUAGES C CXX)
+project(NexusDrumTrigger VERSION 0.9.5 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -27,12 +27,12 @@ if(NEXUS_BUILD_APP)
   FetchContent_MakeAvailable(JUCE)
 
   juce_add_gui_app(NexusDrumTrigger
-    PRODUCT_NAME "Nexus Drum Trigger"
+    PRODUCT_NAME "Nexus MDK1"
     COMPANY_NAME "Nexus Works Digital"
     BUNDLE_ID com.nexusworksdigital.drumtrigger
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "O Nexus Drum Trigger usa a entrada de audio para ler os microfones e triggers da bateria.")
+    MICROPHONE_PERMISSION_TEXT "O Nexus MDK1 usa a entrada de audio para ler os microfones e triggers da bateria.")
 
   juce_add_binary_data(NexusAssets SOURCES
     assets/ui/moldura.jpg assets/ui/ledmask.png assets/ui/bateriahx.png assets/ui/bateriamodulo.jpg
@@ -46,7 +46,7 @@ if(NEXUS_BUILD_APP)
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
     JUCE_USE_MP3AUDIOFORMAT=1
-    JUCE_APPLICATION_NAME_STRING="Nexus Drum Trigger"
+    JUCE_APPLICATION_NAME_STRING="Nexus MDK1"
     JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}"
     NDT_SOURCE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/sounds")
 
