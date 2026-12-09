@@ -50,6 +50,7 @@ inline std::vector<ParamEntry> makeParamTable(nexus::EngineParams& p) {
     F("acTrAtt", p.acTransAttack); F("acTrSus", p.acTransSustain); F("kitTrAtt", p.kitTransAttack); F("kitTrSus", p.kitTransSustain);
     F("acSat", p.acSatDb); F("mSat", p.masterSatDb); F("compMix", p.compMix); F("mCompMix", p.mCompMix);
     B("limOn", p.limiterOn); F("limCeil", p.limiterCeilDb); I("mixPreset", p.mixPreset);
+    for (int k = 0; k < 3; ++k) I("eadExtraIn" + juce::String(k), p.eadExtraIn[k]);
     return t;
 }
 

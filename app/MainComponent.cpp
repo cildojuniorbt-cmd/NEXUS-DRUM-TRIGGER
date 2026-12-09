@@ -120,6 +120,7 @@ void MainComponent::applyKit(int index) {
     kitLabel = String::fromUTF8(k.name.c_str());
     dataDir().createDirectory(); dataDir().getChildFile("kit-atual.txt").replaceWithText(kitLabel);
     p.previewSound = kick;
+    saveCountdown = 30;   // guarda a sessão com o kit novo
     libTick();
     refreshAll();
 }

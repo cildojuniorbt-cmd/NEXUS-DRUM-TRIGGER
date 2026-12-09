@@ -92,6 +92,8 @@ struct EngineParams {
     std::atomic<int> eadTrigInput{1};        // entrada do trigger (0 = entrada 1; padrão: entrada 2)
     std::atomic<int> eadMicInput{0};         // entrada do microfone (padrão: entrada 1)
     std::atomic<int> eadMic2Input{-1};       // 2º microfone para estéreo real (-1 = nenhum: mono + estéreo virtual)
+    // triggers extras do Modo HX (como as entradas 3 a 6 do EAD10): caixa, tom 1 e tom 2 (-1 = sem trigger)
+    std::atomic<int> eadExtraIn[3] = {{-1}, {-1}, {-1}};
     std::atomic<bool> eadMicDetect{false};   // também reconhecer as outras peças pelo microfone (o bumbo vem só do trigger)
     std::atomic<int> micType{0};             // 0 = condensador, 1 = dinâmico (ganha pré-amplificador +12 dB e brilho)
     std::atomic<float> micGainDb{0.0f};      // ganho extra do microfone (-12..+24 dB)
@@ -205,7 +207,7 @@ public:
         fs = sampleRate;
         bank.build(fs);
         for (int i = 0; i < kNumPads; ++i) { det[i].prepare(fs); det[i].setRecentWindowMs(12.0f); }
-        sdet.prepare(fs); kdet.prepare(fs); micVoice[0].prepare(fs); micVoice[1].prepare(fs); vstereo.prepare(fs); aec[0].prepare(1024); aec[1].prepare(1024); prevOut = 0.0f;
+        sdet.prepare(fs); kdet.prepare(fs); for (auto& d : xdet) d.prepare(fs); micVoice[0].prepare(fs); micVoice[1].prepare(fs); vstereo.prepare(fs); aec[0].prepare(1024); aec[1].prepare(1024); prevOut = 0.0f;
         for (auto& h : zoneHold) h = 0;
         calSeen = -1; calN = 0;
         eq.prepare(fs); for (auto& q : chEq) q.prepare(fs); for (auto& v : chEqSet) v[0] = v[1] = v[2] = 0.0f; comp.prepare(fs); reverb.prepare(fs); meq.prepare(fs); mcomp.prepare(fs); delay.prepare(fs);
@@ -241,6 +243,13 @@ public:
             micB = (m2 >= 0 && m2 < nIn && m2 != trigIn && m2 != micA) ? m2 : micA;   // sem mic 2: mono (estéreo virtual)
         }
         if (kickTrig) kdet.configure(settingsOf(params.zone[0]));
+        // triggers extras (caixa, tom 1, tom 2): cada um na sua entrada, com filtro largo de trigger
+        for (int k = 0; k < 3; ++k) {
+            const int in = params.eadExtraIn[k].load();
+            xin[k] = (hybrid && in >= 0 && in < nIn && in != trigIn) ? in : -1;
+            extraZone[kExtraZone[k]] = xin[k] >= 0;
+            if (xin[k] >= 0) { auto st = settingsOf(params.zone[kExtraZone[k]]); st.hpHz = 40.0f; st.lpHz = 7000.0f; xdet[k].configure(st); }
+        }
         const bool monoMic = micB == micA;
         const bool vStereo = hybrid && monoMic && params.virtualStereo.load();
         const bool bypassOn = hybrid && params.bypass.load();
@@ -382,6 +391,10 @@ public:
                         if (params.learn.load() && params.calibZone.load() < 0) { status.learnedZone.store(0); params.learn.store(false); }
                         fire(params.zone[0], 0, ev.velocity);
                     }
+                }
+                for (int k = 0; k < 3; ++k) if (xin[k] >= 0) {
+                    const TriggerEvent ev = xdet[k].process(x[xin[k]]);
+                    if (ev.fired) fire(params.zone[kExtraZone[k]], kExtraZone[k], ev.velocity);
                 }
                 SpectralHit sh;
                 if (sdet.process(m, sh)) onSpectral(sh);
@@ -535,6 +548,7 @@ private:
         for (int j = 0; j < sh.count; ++j) {
             const int z = sh.zone[j];
             if (kickTrig && z == 0) continue;   // o bumbo vem do trigger, nunca do microfone
+            if (extraZone[z]) continue;         // esta peça tem trigger próprio
             PadParams& zp = params.zone[z];
             if (zoneHold[z] > 0) continue;
             const float lvl = sh.level[j] * dbToLin(zp.inputGainDb.load());
@@ -627,6 +641,8 @@ private:
     MicVoicing micVoice[2];                 // tipo de microfone (condensador / dinâmico com pré)
     VirtualStereo vstereo;                  // estéreo virtual para 1 microfone
     bool kickTrig = false, micDetect = true;
+    TriggerDetector xdet[3]; int xin[3] = {-1, -1, -1}; bool extraZone[kNumZones] = {};
+    static constexpr int kExtraZone[3] = {1, 3, 4};   // caixa, tom 1, tom 2
     EchoCanceller aec[2];
     float prevOut = 0.0f;
     int zoneHold[kNumZones] = {};

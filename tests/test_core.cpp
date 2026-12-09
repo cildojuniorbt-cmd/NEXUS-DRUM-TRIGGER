@@ -698,6 +698,18 @@ int main() {
         Run r3 = run(e, c);
         CHECK(r3.outPeak < 1e-4f && r3.finite, "descarregado de novo: silêncio, sem erro");
     }
+    { // Modo HX como o EAD10: caixa e tons por triggers extras; o microfone fica só com o som
+        Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.eadKickTrigger = true; e.params.eadTrigInput = 1; e.params.eadMicInput = 0;
+        e.params.eadExtraIn[0] = 2; e.params.eadExtraIn[1] = 3; e.params.eadExtraIn[2] = 4;
+        auto c = silence(5, 48000);
+        addHit(c[1], 4800, 0.8f, 90.0f);                         // bumbo
+        addHit(c[2], 14400, 0.7f, 200.0f); addHit(c[2], 24000, 0.3f, 200.0f);   // caixa forte e fraca
+        addHit(c[3], 33600, 0.6f, 150.0f); addHit(c[4], 40800, 0.6f, 110.0f);   // tom 1 e tom 2
+        for (size_t i = 0; i < 48000; ++i) c[0][i] = 0.05f * std::sin(0.02f * static_cast<float>(i));   // microfone com som da sala
+        Run r = run(e, c);
+        CHECK(r.hits[0] == 1 && r.hits[1] == 2 && r.hits[3] == 1 && r.hits[4] == 1 && r.hits[2] == 0 && r.hits[5] == 0,
+              "Modo HX com triggers extras: bumbo, caixa (2), tom 1 e tom 2 certos; nada vindo do microfone");
+    }
     std::printf("\n%s (%d falha%s)\n", failures ? "TESTES FALHARAM" : "TODOS OS TESTES PASSARAM", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }
