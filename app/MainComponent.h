@@ -10,7 +10,7 @@
 namespace mdk { class View; struct Host; }
 
 // Janela principal: áudio, kits e sons; a interface é o Nexus MDK1 (mdk::View), escalada para a janela.
-class MainComponent : public juce::AudioAppComponent, private juce::Timer {
+class MainComponent : public juce::AudioAppComponent, private juce::Timer, private juce::ChangeListener {
 public:
     MainComponent();
     ~MainComponent() override;
@@ -21,6 +21,10 @@ public:
 
     void paint(juce::Graphics& g) override;
     void saveSession();
+    void openAudio(bool withInputs);
+    void saveAudioSetup();
+    void changeListenerCallback(juce::ChangeBroadcaster*) override { saveAudioSetup(); }
+    bool audioOpened = false;
     void resized() override;
 
 private:

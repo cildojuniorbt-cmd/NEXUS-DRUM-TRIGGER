@@ -78,15 +78,16 @@ MainComponent::MainComponent() {
     setSize(1440, 811);
 
     if (RuntimePermissions::isRequired(RuntimePermissions::recordAudio) && !RuntimePermissions::isGranted(RuntimePermissions::recordAudio))
-        RuntimePermissions::request(RuntimePermissions::recordAudio, [this](bool granted) { setAudioChannels(granted ? nexus::kMaxInputs : 0, nexus::kMaxOutputs); });
+        RuntimePermissions::request(RuntimePermissions::recordAudio, [this](bool granted) { openAudio(granted); });
     else
-        setAudioChannels(nexus::kMaxInputs, nexus::kMaxOutputs);
+        openAudio(true);
 
     startTimerHz(30);
 }
 
 MainComponent::~MainComponent() {
     stopTimer();
+    if (audioOpened) { deviceManager.removeChangeListener(this); saveAudioSetup(); }
     saveSession();
     view.reset();
     shutdownAudio();
@@ -256,6 +257,20 @@ void MainComponent::timerCallback() {
     libTick();
     if (download != nullptr && ++dlTick % 15 == 0) view->refreshAll();
     if (saveCountdown > 0 && --saveCountdown == 0) saveSession();
+}
+
+// abre a interface de áudio com o que foi escolhido da última vez (tipo/driver, aparelho, taxa, buffer e canais)
+void MainComponent::openAudio(bool withInputs) {
+    const auto saved = XmlDocument::parse(dataDir().getChildFile("audio.xml"));
+    setAudioChannels(withInputs ? nexus::kMaxInputs : 0, nexus::kMaxOutputs, saved.get());
+    if (saved != nullptr && deviceManager.getCurrentAudioDevice() == nullptr)   // a interface salva não está ligada: usa a padrão
+        setAudioChannels(withInputs ? nexus::kMaxInputs : 0, nexus::kMaxOutputs);
+    if (!audioOpened) { deviceManager.addChangeListener(this); audioOpened = true; }
+}
+
+void MainComponent::saveAudioSetup() {
+    if (deviceManager.getCurrentAudioDevice() == nullptr) return;   // não apaga a escolha salva só porque a interface está desligada
+    if (auto xml = deviceManager.createStateXml()) { dataDir().createDirectory(); xml->writeTo(dataDir().getChildFile("audio.xml")); }
 }
 
 void MainComponent::saveSession() {

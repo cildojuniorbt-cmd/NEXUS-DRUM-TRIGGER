@@ -70,3 +70,8 @@ Sem placa de som/ASIO SDK o JUCE usa WASAPI no Windows; para ASIO defina `JUCE_A
 - Módulo com 16 canais e modo Overhead (chimbal e pratos pelo som real de 2 microfones).
 - Fita de LED com 8 cores e efeitos (fixo, respirar, batida, arco-íris); a tela acompanha a cor.
 - Fonte Rajdhani (SIL Open Font License, veja `assets/ui/OFL-Rajdhani.txt`).
+
+
+## ASIO
+
+No Windows, o app suporta drivers ASIO. O ASIO SDK da Steinberg é baixado durante a compilação (CI) e não faz parte deste repositório. ASIO é marca registrada e tecnologia da Steinberg Media Technologies GmbH.

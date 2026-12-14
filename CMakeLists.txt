@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(NexusDrumTrigger VERSION 0.9.6 LANGUAGES C CXX)
+project(NexusDrumTrigger VERSION 0.9.7 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -60,6 +60,17 @@ if(NEXUS_BUILD_APP)
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/sounds" "${NDT_SOUNDS_DEST}")
 
   target_include_directories(NexusDrumTrigger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+
+  # ASIO (Windows): o SDK da Steinberg é baixado na compilação (não fica no repositório).
+  # cmake -DASIO_SDK_DIR=<pasta do asiosdk> liga o driver ASIO no app.
+  set(ASIO_SDK_DIR "" CACHE PATH "Pasta do ASIO SDK da Steinberg (opcional, só Windows)")
+  if(WIN32 AND ASIO_SDK_DIR AND EXISTS "${ASIO_SDK_DIR}/common/iasiodrv.h")
+    message(STATUS "ASIO ligado: ${ASIO_SDK_DIR}")
+    target_compile_definitions(NexusDrumTrigger PRIVATE JUCE_ASIO=1)
+    target_include_directories(NexusDrumTrigger PRIVATE "${ASIO_SDK_DIR}/common")
+  elseif(WIN32)
+    message(WARNING "ASIO desligado: ASIO_SDK_DIR não aponta para o ASIO SDK")
+  endif()
 
   target_link_libraries(NexusDrumTrigger
     PRIVATE NexusAssets

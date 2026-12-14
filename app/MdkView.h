@@ -1266,7 +1266,7 @@ public:
             label(g, u8("LATÊNCIA ") + juce::String(lat, 1).replaceCharacter('.', ',') + " ms", devRect.reduced(18, 12).removeFromTop(22), mono(12.0f), lat > 12.0 ? amber : accent, juce::Justification::centredRight);
             if (lat > 12.0) {   // acima de ~12 ms o baterista sente o atraso
                 g.setColour(amber); g.setFont(body(12.0f));
-                g.drawFittedText(u8("Latência alta para tocar ao vivo. No Windows, escolha \"Windows Audio (Low Latency Mode)\" ou \"(Exclusive Mode)\" e o menor buffer que não estale (64 a 256)."),
+                g.drawFittedText(u8("Latência alta para tocar ao vivo. No Windows, escolha ASIO em \"Audio device type\" (o driver da sua interface) e buffer de 64 a 128. Sem driver ASIO: \"Windows Audio (Low Latency Mode)\"."),
                                  devRect.reduced(18, 14).removeFromBottom(40), juce::Justification::centredLeft, 2);
             }
             box(g, chRect.toFloat());
@@ -1333,6 +1333,9 @@ public:
             row(u8("Versão"), u8("Nexus MDK1 · ") + JUCE_APPLICATION_VERSION_STRING, text);
             row(u8("Atualizações"), updText(), host.upd.getState() == UpdateChecker::Available ? accent : text);
             row("Sons instalados", juce::String(e.soundBank().size()), text);
+           #if JUCE_ASIO
+            row("ASIO", u8("tecnologia e marca da Steinberg Media Technologies GmbH"), muted);
+           #endif
         }
     }
     void resized() override {
@@ -1370,7 +1373,12 @@ public:
           l.removeFromTop(14); bright.setBounds(l.removeFromTop(46)); l.removeFromTop(10); speed.setBounds(l.removeFromTop(46)); l.removeFromTop(14);
           previewRect = l.removeFromTop(14); }
         // sistema
-        { auto s = r.reduced(20, 14); s.removeFromTop(36 + 3 * 48 + 10);
+       #if JUCE_ASIO
+        constexpr int sysRows = 4;
+       #else
+        constexpr int sysRows = 3;
+       #endif
+        { auto s = r.reduced(20, 14); s.removeFromTop(36 + sysRows * 48 + 10);
           auto b = s.removeFromTop(46).withWidth(juce::jmin(560, s.getWidth()));
           updBtn.setBounds(b); s.removeFromTop(10);
           auto b2 = s.removeFromTop(46).withWidth(juce::jmin(560, s.getWidth()));

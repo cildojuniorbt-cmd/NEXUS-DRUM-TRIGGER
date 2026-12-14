@@ -9,9 +9,19 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Baixar o ASIO SDK (Steinberg)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile asiosdk.zip -UserAgent "Mozilla/5.0"
+          Expand-Archive asiosdk.zip -DestinationPath asio
+          $h = Get-ChildItem asio -Recurse -Filter iasiodrv.h | Select-Object -First 1
+          if (-not $h) { Write-Error "iasiodrv.h nao encontrado no ASIO SDK"; exit 1 }
+          $sdk = $h.Directory.Parent.FullName
+          "ASIO_SDK=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "ASIO SDK em $sdk"
       - name: Configurar e compilar
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded "-DASIO_SDK_DIR=$env:ASIO_SDK"
           cmake --build build --config Release --target test_core NexusDrumTrigger
       - name: Rodar testes do nucleo de audio
         run: ctest --test-dir build -C Release --output-on-failure
