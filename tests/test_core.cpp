@@ -710,6 +710,20 @@ int main() {
         CHECK(r.hits[0] == 1 && r.hits[1] == 2 && r.hits[3] == 1 && r.hits[4] == 1 && r.hits[2] == 0 && r.hits[5] == 0,
               "Modo HX com triggers extras: bumbo, caixa (2), tom 1 e tom 2 certos; nada vindo do microfone");
     }
+    { // Crosstalk (como no EAD10): a caixa vibrando o aro do bumbo não vira bumbo; o bumbo fraco de verdade toca
+        Engine e; setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.eadKickTrigger = true; e.params.eadTrigInput = 1; e.params.eadMicInput = 0;
+        auto c = silence(2, 48000 * 3);
+        for (int k = 0; k < 4; ++k) addHit(c[1], 2400 + k * 12000, 0.8f, 90.0f);            // 4 bumbos normais
+        for (int k = 0; k < 3; ++k) addHit(c[1], 8400 + k * 12000, 0.12f, 200.0f);           // vibração da caixa no aro (fraca)
+        addHit(c[1], 60000, 0.38f, 90.0f);                                                     // bumbo fraco (ghost)
+        addHit(c[1], 84000, 0.8f, 90.0f);
+        Run r = run(e, c);
+        CHECK(r.hits[0] == 6 && e.status.xtalkRejected.load() == 3, "crosstalk: 3 vibrações da caixa ignoradas, 6 bumbos certos (com o fraco)");
+        Engine e2; setup(e2); e2.params.mode = static_cast<int>(Mode::Hybrid); e2.params.eadKickTrigger = true; e2.params.eadTrigInput = 1; e2.params.eadMicInput = 0;
+        e2.params.trigXtalk = 0.0f;
+        Run r2 = run(e2, c);
+        CHECK(r2.hits[0] == 9, "crosstalk desligado: tudo que passa do limiar dispara");
+    }
     std::printf("\n%s (%d falha%s)\n", failures ? "TESTES FALHARAM" : "TODOS OS TESTES PASSARAM", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

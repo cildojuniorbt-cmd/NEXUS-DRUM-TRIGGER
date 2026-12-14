@@ -283,7 +283,10 @@ public:
         sens.setup("SENSIBILIDADE", -12, 24, 0, [this] { return e.params.zone[sel].inputGainDb.load(); }, [this](float v) { e.params.zone[sel].inputGainDb = v; }, [](float v) { return dbText(v); });
         thr.setup("LIMIAR", -60, 0, -30, [this] { return e.params.zone[sel].thresholdDb.load(); }, [this](float v) { e.params.zone[sel].thresholdDb = v; }, [](float v) { return dbText(v, 0); });
         ret.setup("RETRIGGER", 10, 200, 70, [this] { return e.params.zone[sel].retriggerMs.load(); }, [this](float v) { e.params.zone[sel].retriggerMs = v; }, [](float v) { return juce::String(juce::roundToInt(v)) + " ms"; });
-        for (auto* s : {&sens, &thr, &ret}) s->onChange = [this] { host.changed(); };
+        xtalk.setup("CROSSTALK", 0, 0.8f, 0.25f, [this] { return e.params.trigXtalk.load(); }, [this](float v) { e.params.trigXtalk = v; },
+                    [](float v) { return v < 0.01f ? juce::String(u8("desligado")) : juce::String(juce::roundToInt(v * 100)) + "%"; });
+        addChildComponent(xtalk);
+        for (auto* s : {&sens, &thr, &ret, &xtalk}) s->onChange = [this] { host.changed(); };
         learn.onClick = [this] { e.status.learnedZone = -1; e.params.learn = !e.params.learn.load(); learnTicks = 300; };
         calib.onClick = [this] { e.params.calibZone = e.params.calibZone.load() >= 0 ? -1 : sel; e.status.calibDone = -1; };
         test.style = Button::Outline; test.onClick = [this] { e.params.manualZone[sel] = 900; };
@@ -353,7 +356,7 @@ public:
             if (r == 1) { if (openSetupAudio) openSetupAudio(); return; }
             if (r < 1000) return;
             const int k = (r - 1000) / 100, in = (r - 1000) % 100 - 1;
-            if (k >= 0 && k < 3) { e.params.eadExtraIn[k] = in; host.changed(); repaint(); }
+            if (k >= 0 && k < 3) { e.params.eadExtraIn[k] = in; host.changed(); resized(); repaint(); }
         });
     }
     void placeSwap() {   // botão "trocar som" logo abaixo da peça escolhida na imagem
@@ -516,7 +519,14 @@ public:
         { auto d = detRect.reduced(16, 12); auto t = d.removeFromTop(22);
           micDet.setBounds(t.removeFromRight(44).withSizeKeepingCentre(44, 22));
           d.removeFromTop(8);
-          for (auto* s : {&sens, &thr, &ret}) { s->setBounds(d.removeFromTop(46)); d.removeFromTop(8); }
+          for (auto* s : {&sens, &thr}) { s->setBounds(d.removeFromTop(46)); d.removeFromTop(8); }
+          {   // peça com trigger: RETRIGGER e CROSSTALK lado a lado (como no EAD10)
+              auto row = d.removeFromTop(46); d.removeFromTop(8);
+              const bool trg = hasTrigger(sel);
+              xtalk.setVisible(trg);
+              if (trg) { ret.setBounds(row.removeFromLeft(row.getWidth() / 2 - 8)); row.removeFromLeft(16); xtalk.setBounds(row); }
+              else ret.setBounds(row);
+          }
           auto b = d.removeFromBottom(42); const int w = (b.getWidth() - 16) / 3;
           learn.setBounds(b.removeFromLeft(w)); b.removeFromLeft(8); calib.setBounds(b.removeFromLeft(w)); b.removeFromLeft(8); test.setBounds(b); }
         { auto c = compRect.reduced(12, 8); compOn.setBounds(c.removeFromTop(20).removeFromRight(40)); }
@@ -560,7 +570,12 @@ private:
     Button sPick{"", Button::Flat}, swap{u8("♪ TROCAR SOM ▾")}, scene{u8("CENA ▾")};
     Slider tune;
     Button chips[nexus::kNumZones], sPrev{u8("‹")}, sNext{u8("›")}, learn{"APRENDER"}, calib{"CALIBRAR"}, test{u8("▶ TESTAR")}, auxBtn{"+ AUX"};
-    Slider sens, thr, ret, rev, room;
+    Slider sens, thr, ret, rev, room, xtalk;
+    bool hasTrigger(int z) const {
+        if (z == 0) return e.params.eadKickTrigger.load();
+        for (int k = 0; k < 3; ++k) if (z == (k == 0 ? 1 : k + 2) && e.params.eadExtraIn[k].load() >= 0) return true;
+        return false;
+    }
     Toggle micDet, antiFb, compOn, stereo, bypass;
     Selector micSel;
 };
