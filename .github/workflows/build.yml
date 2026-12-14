@@ -12,7 +12,8 @@ jobs:
       - name: Baixar o ASIO SDK (Steinberg)
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile asiosdk.zip -UserAgent "Mozilla/5.0"
+          # versão 2.3.3: a 2.3.4 mudou os tipos (ASIOInt32) e não compila com o JUCE 8.0.4
+          Invoke-WebRequest -Uri "https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip" -OutFile asiosdk.zip -UserAgent "Mozilla/5.0"
           Expand-Archive asiosdk.zip -DestinationPath asio
           $h = Get-ChildItem asio -Recurse -Filter iasiodrv.h | Select-Object -First 1
           if (-not $h) { Write-Error "iasiodrv.h nao encontrado no ASIO SDK"; exit 1 }
