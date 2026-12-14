@@ -21,6 +21,12 @@ struct Host {
     std::function<void()> saveKit, importSounds, changed;
     std::function<double()> latencyMs;
     Recorder* rec = nullptr;
+    // entradas que o app está recebendo: as da interface, ou as faixas do arquivo de teste (GRAVAR › TESTAR ARQUIVO)
+    int numInputs() const {
+        if (rec != nullptr && rec->testActive()) return juce::jlimit(1, nexus::kMaxInputs, rec->testChannels());
+        if (auto* dev = dm.getCurrentAudioDevice()) return juce::jlimit(1, nexus::kMaxInputs, dev->getActiveInputChannels().countNumberOfSetBits());
+        return 2;
+    }
 };
 
 inline const char* kZoneNames[nexus::kNumZones] = {"BUMBO", "CAIXA", "CHIMBAL", "TOM 1", "TOM 2", "PRATO"};
@@ -681,17 +687,18 @@ public:
             return;
         }
         r.removeFromTop(40);
-        if (learnMsg.isNotEmpty() || e.params.pad[sel].inputChannel.load() >= numIns()) {
-            const bool warn = learnMsg.isEmpty();
-            label(g, warn ? u8("A entrada ") + juce::String(e.params.pad[sel].inputChannel.load() + 1) + u8(" não existe: sua interface tem ") + juce::String(numIns()) + u8(" entradas ativas")
-                          : learnMsg, r.withHeight(16).translated(0, 12), body(11.5f), warn ? amber : accent, juce::Justification::centred);
-        }
         r.removeFromTop(8);
         { auto m = r.removeFromTop(10).toFloat();
-          const int ic = juce::jlimit(0, nexus::kMaxInputs - 1, e.params.pad[sel].inputChannel.load());
-          wellBar(g, m, levelToFrac(e.status.inputLevel[ic].load()), accent);
-          const float tf = juce::jlimit(0.0f, 1.0f, (e.params.pad[sel].thresholdDb.load() + 60.0f) / 60.0f);
-          g.setColour(juce::Colours::white); g.fillRect(m.getX() + tf * m.getWidth() - 1, m.getY() - 3, 2.0f, 16.0f); }
+          if (learnMsg.isNotEmpty() || e.params.pad[sel].inputChannel.load() >= numIns()) {   // no lugar do medidor: aviso ou resultado do DETECTAR
+              const bool warn = learnMsg.isEmpty();
+              label(g, warn ? u8("A entrada ") + juce::String(e.params.pad[sel].inputChannel.load() + 1) + u8(" não existe: sua interface tem ") + juce::String(numIns()) + u8(" entradas ativas")
+                            : learnMsg, m.toNearestInt().expanded(0, 4), body(11.5f, true), warn ? amber : accent, juce::Justification::centred);
+          } else {
+              const int ic = juce::jlimit(0, nexus::kMaxInputs - 1, e.params.pad[sel].inputChannel.load());
+              wellBar(g, m, levelToFrac(e.status.inputLevel[ic].load()), accent);
+              const float tf = juce::jlimit(0.0f, 1.0f, (e.params.pad[sel].thresholdDb.load() + 60.0f) / 60.0f);
+              g.setColour(juce::Colours::white); g.fillRect(m.getX() + tf * m.getWidth() - 1, m.getY() - 3, 2.0f, 16.0f);
+          } }
         r.removeFromTop(118);
         label(g, "SOM", r.removeFromTop(20), raj(13.5f), text);
         auto sr = r.removeFromTop(48);
@@ -801,8 +808,7 @@ private:
     float base[nexus::kMaxInputs] = {};
     juce::String learnMsg;
     int numIns() const {
-        if (auto* dev = host.dm.getCurrentAudioDevice()) return juce::jlimit(1, nexus::kMaxInputs, dev->getActiveInputChannels().countNumberOfSetBits());
-        return 2;
+        return host.numInputs();
     }
     void updateInText() {
         const juce::String t = learnPad >= 0 ? u8("◎ TOQUE A PEÇA AGORA…")
@@ -833,7 +839,7 @@ private:
         }
         m.addSeparator();
         m.addItem(998, u8("Sua interface tem ") + juce::String(n) + u8(" entradas ativas"), false);
-        m.addItem(999, u8("Mais entradas: Setup › Áudio (no Windows, use o driver ASIO da interface)"));
+        m.addItem(999, u8("Mais entradas: Setup › Áudio (ative os canais de entrada da interface)"));
         m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&inPick), [this](int r) {
             if (r == 1000) startLearn();
             else if (r == 999) { if (openSetupAudio) openSetupAudio(); }
@@ -1144,7 +1150,7 @@ private:
 
 // ============================================================================ SETUP (áudio, MIDI, LED e cores, sistema)
 struct LedSettings {
-    juce::Colour colour{0xff2fa8ff};
+    juce::Colour colour{0xffffb020};
     int effect = 0;            // 0 fixo, 1 respirar, 2 batida, 3 arco-íris
     float brightness = 0.9f, speed = 0.5f;
     juce::File file;
@@ -1257,7 +1263,12 @@ public:
             box(g, devRect.toFloat());
             label(g, u8("INTERFACE DE ÁUDIO"), devRect.reduced(18, 12).removeFromTop(22), raj(18.0f), text);
             const double lat = host.latencyMs();
-            label(g, u8("LATÊNCIA ") + juce::String(lat, 1).replaceCharacter('.', ',') + " ms", devRect.reduced(18, 12).removeFromTop(22), mono(12.0f), accent, juce::Justification::centredRight);
+            label(g, u8("LATÊNCIA ") + juce::String(lat, 1).replaceCharacter('.', ',') + " ms", devRect.reduced(18, 12).removeFromTop(22), mono(12.0f), lat > 12.0 ? amber : accent, juce::Justification::centredRight);
+            if (lat > 12.0) {   // acima de ~12 ms o baterista sente o atraso
+                g.setColour(amber); g.setFont(body(12.0f));
+                g.drawFittedText(u8("Latência alta para tocar ao vivo. No Windows, escolha \"Windows Audio (Low Latency Mode)\" ou \"(Exclusive Mode)\" e o menor buffer que não estale (64 a 256)."),
+                                 devRect.reduced(18, 14).removeFromBottom(40), juce::Justification::centredLeft, 2);
+            }
             box(g, chRect.toFloat());
             auto r = chRect.reduced(18, 12);
             label(g, "CANAIS DO MODO HX", r.removeFromTop(22), raj(18.0f), text);
@@ -1372,8 +1383,7 @@ private:
     juce::Rectangle<int> chRow(int k) const { auto r = chRect.reduced(18, 12); r.removeFromTop(34); return r.withTrimmedTop(k * 92).withHeight(86); }
     int inputOf(int k) const { return k == 0 ? e.params.eadTrigInput.load() : (k == 1 ? e.params.eadMicInput.load() : e.params.eadMic2Input.load()); }
     void stepIn(int k, int d) {   // troca a entrada; se outra função já usa a nova, as duas trocam de lugar (ex.: trigger 2 ↔ mic 1)
-        int nIn = nexus::kMaxInputs;
-        if (auto* dev = host.dm.getCurrentAudioDevice()) nIn = juce::jlimit(1, nexus::kMaxInputs, dev->getActiveInputChannels().countNumberOfSetBits());
+        const int nIn = host.numInputs();
         const int lo = k == 2 ? -1 : 0;
         const int old = inputOf(k);
         int v = old + d;
@@ -2094,6 +2104,7 @@ public:
             mode = p;
             if (p == PHx) { e.params.mode = static_cast<int>(nexus::Mode::Hybrid); e.params.eadKickTrigger = true; }
             else { e.params.mode = static_cast<int>(nexus::Mode::Module); e.params.activePads = nexus::kNumPads; }
+            host.changed();   // guarda o modo para abrir nele da próxima vez
         }
         page = p;
         hx.setVisible(p == PHx); mod.setVisible(p == PMod); mixer.setVisible(p == PMixer); recs.setVisible(p == PRec); setup.setVisible(p == PSetup);
@@ -2264,7 +2275,7 @@ private:
     int page = PHx, mode = PHx, inputs = 2;
     unsigned lastHits = 0, volHit[nexus::kNumPads] = {};
     float volFl[nexus::kNumPads] = {}, phase = 0, beat = 0, ledAlpha = 0.9f;
-    juce::Colour ledColour{0xff2fa8ff};
+    juce::Colour ledColour{0xffffb020};
     bool lastUsb = false;
 };
 

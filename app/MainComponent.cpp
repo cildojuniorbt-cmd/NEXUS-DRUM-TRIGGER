@@ -43,6 +43,11 @@ MainComponent::MainComponent() {
     loadCustomSounds();
     loadPreset(engine.params, dataDir().getChildFile("ultima-sessao.ndtkit"), &engine.soundBank());
     engine.params.bypass = false;   // o app sempre abre com o processamento ligado
+    {   // volta no modo em que estava (Modo HX ou Módulo)
+        const auto m = dataDir().getChildFile("modo.txt").loadFileAsString().trim();
+        if (m == "hx") { engine.params.mode = static_cast<int>(nexus::Mode::Hybrid); engine.params.eadKickTrigger = true; }
+        else if (m == "modulo") engine.params.mode = static_cast<int>(nexus::Mode::Module);
+    }
     kitLabel = dataDir().getChildFile("kit-atual.txt").loadFileAsString().trim();
     for (auto& f : factory) f.lastUsed = Time::getMillisecondCounterHiRes() * 0.001;
 
@@ -82,7 +87,7 @@ MainComponent::MainComponent() {
 
 MainComponent::~MainComponent() {
     stopTimer();
-    savePreset(engine.params, dataDir().getChildFile("ultima-sessao.ndtkit"), &engine.soundBank());
+    saveSession();
     view.reset();
     shutdownAudio();
     LookAndFeel::setDefaultLookAndFeel(nullptr);
@@ -243,13 +248,19 @@ int MainComponent::installPack(const File& pack) {
 
 void MainComponent::timerCallback() {
     if (updDelay > 0 && --updDelay == 0) updater.check();   // verifica atualizações alguns segundos depois de abrir
-    if (auto* d = deviceManager.getCurrentAudioDevice()) view->setInputs(jmax(1, d->getActiveInputChannels().countNumberOfSetBits()));
+    if (recorder != nullptr && recorder->testActive()) view->setInputs(recorder->testChannels());
+    else if (auto* d = deviceManager.getCurrentAudioDevice()) view->setInputs(jmax(1, d->getActiveInputChannels().countNumberOfSetBits()));
     // cor do LED -> tela e menus
     if (theme::accent != mdk::accent) { theme::setAccent(mdk::accent); lnf.applyColours(); }
     view->tick();
     libTick();
     if (download != nullptr && ++dlTick % 15 == 0) view->refreshAll();
-    if (saveCountdown > 0 && --saveCountdown == 0) savePreset(engine.params, dataDir().getChildFile("ultima-sessao.ndtkit"), &engine.soundBank());
+    if (saveCountdown > 0 && --saveCountdown == 0) saveSession();
+}
+
+void MainComponent::saveSession() {
+    savePreset(engine.params, dataDir().getChildFile("ultima-sessao.ndtkit"), &engine.soundBank());
+    dataDir().getChildFile("modo.txt").replaceWithText(engine.params.mode.load() == static_cast<int>(nexus::Mode::Hybrid) ? "hx" : "modulo");
 }
 
 void MainComponent::paint(Graphics& g) { g.fillAll(Colours::black); }

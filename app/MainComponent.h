@@ -20,6 +20,7 @@ public:
     void releaseResources() override {}
 
     void paint(juce::Graphics& g) override;
+    void saveSession();
     void resized() override;
 
 private:

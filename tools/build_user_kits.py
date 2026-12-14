@@ -115,6 +115,6 @@ for kitname, pieces, mix in KITS:
             "tom1": get("tom1"), "tom2": get("tom2", "tom1"), "floor": get("floor", "tom3", "tom2"),
             "crash": get("crash", fallback=sert["crash"]), "ride": get("ride", fallback=sert["ride"]),
             "eqLow": lo, "eqMid": mid, "eqHigh": hi, "revWet": rw, "revRoom": rr, "blend": 0.6})
-json.dump({"kit": "Kits Nexus", "license": "Uso autorizado pelos autores para o Nexus Drum Trigger", "sounds": sounds, "kits": kits},
+json.dump({"kit": "Kits Nexus Brasil", "license": "Uso autorizado pelos autores para o Nexus Drum Trigger", "sounds": sounds, "kits": kits},
           open(f"{DST}/sons.json", "w"), ensure_ascii=False, indent=1)
 print(len(sounds), "sons", len(kits), "kits")
