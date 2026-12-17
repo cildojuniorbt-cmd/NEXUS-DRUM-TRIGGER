@@ -85,24 +85,73 @@ jobs:
       - name: Gerar o projeto Android
         run: |
           (cd sounds && zip -q -0 -r ../android/assets/sons.zip nexus rusty)
+          # versionCode sempre sobe (a Google Play não aceita repetir)
+          sed -i "s/androidVersionCode=\"[0-9]*\"/androidVersionCode=\"$((1000 + GITHUB_RUN_NUMBER))\"/" android/NexusDrumTrigger.jucer
           xvfb-run -a projucer-build/extras/Projucer/Projucer_artefacts/Release/Projucer --resave android/NexusDrumTrigger.jucer || projucer-build/extras/Projucer/Projucer_artefacts/Release/Projucer --resave android/NexusDrumTrigger.jucer
           rm -f android/Builds/Android/local.properties
       - name: Chave de assinatura (debug)
         run: |
           mkdir -p ~/.android
           keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-      - name: Compilar o APK
+      - name: Compilar o APK (download pelo site)
         working-directory: android/Builds/Android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleRelease_Release
           mkdir -p ../../../dist
           cp app/build/outputs/apk/release_/release/*.apk ../../../dist/NexusMDK1-Android.apk
-          ls -la ../../../dist
+      - name: Projeto da Google Play (sem verificador de atualização próprio)
+        run: |
+          sed -i 's/JUCE_APPLICATION_VERSION_STRING=&quot;/NEXUS_STORE_BUILD=1\&#10;JUCE_APPLICATION_VERSION_STRING=\&quot;/' android/NexusDrumTrigger.jucer
+          grep -c NEXUS_STORE_BUILD android/NexusDrumTrigger.jucer
+          xvfb-run -a projucer-build/extras/Projucer/Projucer_artefacts/Release/Projucer --resave android/NexusDrumTrigger.jucer || projucer-build/extras/Projucer/Projucer_artefacts/Release/Projucer --resave android/NexusDrumTrigger.jucer
+          rm -f android/Builds/Android/local.properties
+      - name: Compilar o AAB (Google Play)
+        working-directory: android/Builds/Android
+        run: |
+          ./gradlew --no-daemon bundleRelease_Release
+          AAB=$(find app/build/outputs/bundle -name '*.aab' | head -1)
+          echo "AAB: $AAB"
+          mkdir -p ../../../play && cp "$AAB" ../../../play/NexusMDK1-GooglePlay.aab
+      - name: Assinar o AAB com a chave de upload
+        env:
+          KS_B64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASS }}
+          KS_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+        run: |
+          if [ -z "$KS_B64" ]; then
+            echo "::warning::Sem a chave de upload (segredos ANDROID_UPLOAD_*): o AAB fica com a chave de teste e a Google Play vai recusar."
+            exit 0
+          fi
+          echo "$KS_B64" | base64 -d > upload.jks
+          zip -q -d play/NexusMDK1-GooglePlay.aab 'META-INF/*' || true
+          jarsigner -sigalg SHA256withRSA -digestalg SHA-256 -keystore upload.jks -storepass "$KS_PASS" -keypass "$KS_PASS" play/NexusMDK1-GooglePlay.aab "$KS_ALIAS"
+          jarsigner -verify play/NexusMDK1-GooglePlay.aab | tail -1
+          rm -f upload.jks
       - uses: actions/upload-artifact@v4
         with:
           name: android
           path: dist/NexusMDK1-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: google-play-aab
+          path: play/NexusMDK1-GooglePlay.aab
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gerar o projeto Xcode (iPhone e iPad)
+        run: |
+          cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+                -DCMAKE_XCODE_GENERATE_SCHEME=ON -DNEXUS_BUILD_NUMBER=$((1000 + GITHUB_RUN_NUMBER))
+      - name: Compilar para iPhone/iPad (sem assinatura, só para conferir)
+        run: |
+          xcodebuild -project build-ios/NexusDrumTrigger.xcodeproj -scheme NexusDrumTrigger -configuration Release \
+                     -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build | tail -25
+          APP=$(find build-ios -name 'Nexus MDK1.app' -path '*iphoneos*' | head -1)
+          echo "App: $APP"; ls "$APP" | head -30; du -sh "$APP"
+          /usr/libexec/PlistBuddy -c Print "$APP/Info.plist" | head -60
   release:
     needs: [windows, macos, android]
     # publica o que ficou pronto: o Windows sai mesmo se a máquina Mac do GitHub falhar

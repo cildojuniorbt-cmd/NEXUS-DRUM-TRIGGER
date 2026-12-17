@@ -281,9 +281,13 @@ void MainComponent::saveSession() {
 void MainComponent::paint(Graphics& g) { g.fillAll(Colours::black); }
 
 void MainComponent::resized() {
-    // o palco 1671 x 941 é escalado para caber na janela (computador, notebook ou tablet)
-    const float s = jmin(static_cast<float>(getWidth()) / mdk::kW, static_cast<float>(getHeight()) / mdk::kH);
-    const float x = (static_cast<float>(getWidth()) - mdk::kW * s) * 0.5f, y = (static_cast<float>(getHeight()) - mdk::kH * s) * 0.5f;
+    // o palco 1671 x 941 é escalado para caber na janela (computador, notebook ou tablet).
+    // Em tela baixa (celular deitado) a moldura decorativa fica de fora e a parte útil aparece maior.
+    const float W = static_cast<float>(getWidth()), H = static_cast<float>(getHeight());
+    Rectangle<float> area(0.0f, 0.0f, static_cast<float>(mdk::kW), static_cast<float>(mdk::kH));
+    if (H < 600.0f) area = {44.0f, 112.0f, 1600.0f, 716.0f};
+    const float s = jmin(W / area.getWidth(), H / area.getHeight());
+    const float x = (W - area.getWidth() * s) * 0.5f - area.getX() * s, y = (H - area.getHeight() * s) * 0.5f - area.getY() * s;
     view->setBounds(0, 0, mdk::kW, mdk::kH);
     view->setTransform(AffineTransform::scale(s).translated(x, y));
 }

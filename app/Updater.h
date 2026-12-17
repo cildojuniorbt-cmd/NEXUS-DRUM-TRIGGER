@@ -12,8 +12,17 @@ public:
     UpdateChecker() : juce::Thread("Atualizacoes") {}
     ~UpdateChecker() override { stopThread(4000); }
 
+    // nas lojas (App Store / Google Play) quem atualiza é a própria loja
+    static constexpr bool enabled() {
+       #if defined(NEXUS_STORE_BUILD) && NEXUS_STORE_BUILD
+        return false;
+       #else
+        return true;
+       #endif
+    }
+
     void check() {
-        if (isThreadRunning()) return;
+        if (!enabled() || isThreadRunning()) return;
         state = Checking;
         startThread();
     }

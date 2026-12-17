@@ -1,0 +1,75 @@
+# Envia o Nexus MDK1 para o TestFlight (App Store Connect).
+# Rodar em: Actions › "iOS · TestFlight" › Run workflow.
+# Precisa dos segredos do repositório (Settings › Secrets and variables › Actions):
+#   APPLE_TEAM_ID          ID do time (10 letras/números, em developer.apple.com › Membership)
+#   ASC_KEY_ID             ID da chave da API do App Store Connect
+#   ASC_ISSUER_ID          Issuer ID (aparece na página de chaves da API)
+#   ASC_KEY_P8             conteúdo inteiro do arquivo AuthKey_XXXX.p8 (chave com papel Admin)
+name: iOS · TestFlight
+on:
+  workflow_dispatch:
+    inputs:
+      notas:
+        description: "O que testar nesta versão (aparece no TestFlight)"
+        required: false
+        default: "Nova versão do Nexus MDK1 para teste."
+permissions:
+  contents: read
+jobs:
+  testflight:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Conferir segredos
+        run: |
+          for v in TEAM_ID KEY_ID ISSUER_ID; do
+            if [ -z "${!v}" ]; then echo "::error::Falta o segredo do $v (veja o topo deste arquivo)"; exit 1; fi
+          done
+      - name: Chave da API do App Store Connect
+        env:
+          P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          printf '%s\n' "$P8" > ~/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8
+          echo "KEY_PATH=$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8" >> $GITHUB_ENV
+      - name: Gerar o projeto Xcode
+        run: |
+          cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+                -DCMAKE_XCODE_GENERATE_SCHEME=ON -DNEXUS_BUILD_NUMBER=$((2000 + GITHUB_RUN_NUMBER)) \
+                -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM=$TEAM_ID \
+                -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_STYLE=Automatic \
+                -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="Apple Development"
+      - name: Arquivar (assinatura automática pela chave da API)
+        run: |
+          xcodebuild -project build-ios/NexusDrumTrigger.xcodeproj -scheme NexusDrumTrigger -configuration Release \
+                     -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build-ios/MDK1.xcarchive \
+                     -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
+                     -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
+                     archive | tail -30
+      - name: Enviar para o App Store Connect (TestFlight)
+        run: |
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict></plist>
+          EOF
+          xcodebuild -exportArchive -archivePath build-ios/MDK1.xcarchive -exportOptionsPlist ExportOptions.plist \
+                     -exportPath build-ios/export -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
+                     -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" | tail -30
+          echo "Enviado. Em alguns minutos a compilação aparece no App Store Connect › TestFlight."
+          echo "Notas para os testadores: ${{ github.event.inputs.notas }}"
+      - name: Limpar a chave
+        if: always()
+        run: rm -rf ~/.appstoreconnect

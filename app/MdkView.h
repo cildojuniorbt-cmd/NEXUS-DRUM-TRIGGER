@@ -1253,6 +1253,10 @@ public:
         for (auto& f : fx) f.setVisible(t == 2);
         bright.setVisible(t == 2); speed.setVisible(t == 2);
         for (auto* b : {&updBtn, &importBtn, &folderBtn}) b->setVisible(t == 3);
+        if (!UpdateChecker::enabled()) updBtn.setEnabled(false);   // lojas: a atualização vem pela loja
+       #if JUCE_IOS || JUCE_ANDROID
+        folderBtn.setEnabled(false);                               // celular/tablet não abre pasta (use Importar)
+       #endif
         refresh();
     }
     void refresh() override {
@@ -1424,6 +1428,13 @@ private:
         host.changed(); repaint();
     }
     juce::String updText() const {
+        if (!UpdateChecker::enabled()) {
+           #if JUCE_IOS
+            return u8("Pela App Store");
+           #else
+            return u8("Pela Google Play");
+           #endif
+        }
         switch (host.upd.getState()) {
             case UpdateChecker::Checking: return u8("Verificando…");
             case UpdateChecker::UpToDate: return u8("✓ Em dia");

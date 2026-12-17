@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(NexusDrumTrigger VERSION 0.9.8 LANGUAGES C CXX)
+project(NexusDrumTrigger VERSION 0.9.9 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,13 +26,34 @@ if(NEXUS_BUILD_APP)
     GIT_SHALLOW ON)
   FetchContent_MakeAvailable(JUCE)
 
+  # número da compilação (CFBundleVersion / versionCode): o CI passa um número que sempre sobe
+  set(NEXUS_BUILD_NUMBER "${PROJECT_VERSION}" CACHE STRING "Número da compilação para as lojas")
+
+  # iPhone/iPad: o ícone da App Store não pode ter transparência
+  if(IOS)
+    set(NEXUS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon_ios.png")
+  else()
+    set(NEXUS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png")
+  endif()
+
   juce_add_gui_app(NexusDrumTrigger
     PRODUCT_NAME "Nexus MDK1"
     COMPANY_NAME "Nexus Works Digital"
     BUNDLE_ID com.nexusworksdigital.drumtrigger
-    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
+    BUILD_VERSION "${NEXUS_BUILD_NUMBER}"
+    ICON_BIG "${NEXUS_ICON}"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "O Nexus MDK1 usa a entrada de audio para ler os microfones e triggers da bateria.")
+    MICROPHONE_PERMISSION_TEXT "O Nexus MDK1 usa a entrada de audio (microfones, triggers ou interface USB) para tocar os sons de bateria. O audio nao e gravado nem enviado para lugar nenhum."
+    # iOS
+    TARGETED_DEVICE_FAMILY "1,2"
+    IPHONE_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+    IPAD_SCREEN_ORIENTATIONS UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
+    REQUIRES_FULL_SCREEN TRUE
+    STATUS_BAR_HIDDEN TRUE
+    BACKGROUND_AUDIO_ENABLED TRUE
+    FILE_SHARING_ENABLED TRUE
+    DOCUMENT_BROWSER_ENABLED FALSE
+    PLIST_TO_MERGE "<plist><dict><key>ITSAppUsesNonExemptEncryption</key><false/><key>CFBundleDisplayName</key><string>MDK1</string></dict></plist>")
 
   juce_add_binary_data(NexusAssets SOURCES
     assets/ui/moldura.jpg assets/ui/ledmask.png assets/ui/bateriahx.png assets/ui/bateriamodulo.jpg
@@ -48,10 +69,13 @@ if(NEXUS_BUILD_APP)
     JUCE_USE_MP3AUDIOFORMAT=1
     JUCE_APPLICATION_NAME_STRING="Nexus MDK1"
     JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}"
-    NDT_SOURCE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/sounds")
+    NDT_SOURCE_SOUNDS="${CMAKE_CURRENT_SOURCE_DIR}/sounds"
+    $<$<BOOL:${IOS}>:NEXUS_STORE_BUILD=1>)
 
   # sons de fábrica gravados (FLAC): ao lado do .exe (Windows) ou dentro do .app (Mac)
-  if(APPLE)
+  if(IOS)
+    set(NDT_SOUNDS_DEST "$<TARGET_BUNDLE_DIR:NexusDrumTrigger>/Sounds")       # iOS: o .app é "plano"
+  elseif(APPLE)
     set(NDT_SOUNDS_DEST "$<TARGET_BUNDLE_CONTENT_DIR:NexusDrumTrigger>/Resources/Sounds")
   else()
     set(NDT_SOUNDS_DEST "$<TARGET_FILE_DIR:NexusDrumTrigger>/Sounds")
