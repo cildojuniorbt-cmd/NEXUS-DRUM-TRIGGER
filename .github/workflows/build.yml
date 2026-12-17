@@ -113,6 +113,13 @@ jobs:
           AAB=$(find app/build/outputs/bundle -name '*.aab' | head -1)
           echo "AAB: $AAB"
           mkdir -p ../../../play && cp "$AAB" ../../../play/NexusMDK1-GooglePlay.aab
+          # a Google Play exige bibliotecas nativas alinhadas em 16 KB (Android 15+)
+          rm -rf /tmp/aabx && mkdir /tmp/aabx && unzip -q "$AAB" 'base/lib/*' -d /tmp/aabx
+          for so in $(find /tmp/aabx -name '*.so'); do
+            al=$(readelf -lW "$so" | awk '/LOAD/{print $NF}' | sort -u | tr '\n' ' ')
+            echo "$so: alinhamento $al"
+            case "$al" in *0x1000\ *|*0x1000) [ "$(basename $(dirname $so))" = "arm64-v8a" ] && { echo "::error::$so não está alinhado em 16 KB"; exit 1; } ;; esac
+          done
       - name: Assinar o AAB com a chave de upload
         env:
           KS_B64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_B64 }}
@@ -149,8 +156,9 @@ jobs:
         run: |
           xcodebuild -project build-ios/NexusDrumTrigger.xcodeproj -scheme NexusDrumTrigger -configuration Release \
                      -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build | tail -25
-          APP=$(find build-ios -name 'Nexus MDK1.app' -path '*iphoneos*' | head -1)
+          APP="build-ios/NexusDrumTrigger_artefacts/Release/Nexus MDK1.app"
           echo "App: $APP"; ls "$APP" | head -30; du -sh "$APP"
+          test -f "$APP/Sounds/rusty/sons.json" && echo "Sons de fábrica: OK" || { echo "::error::Os sons não entraram no app"; exit 1; }
           /usr/libexec/PlistBuddy -c Print "$APP/Info.plist" | head -60
   release:
     needs: [windows, macos, android]

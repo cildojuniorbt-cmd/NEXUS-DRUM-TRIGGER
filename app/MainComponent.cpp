@@ -285,7 +285,7 @@ void MainComponent::resized() {
     // Em tela baixa (celular deitado) a moldura decorativa fica de fora e a parte útil aparece maior.
     const float W = static_cast<float>(getWidth()), H = static_cast<float>(getHeight());
     Rectangle<float> area(0.0f, 0.0f, static_cast<float>(mdk::kW), static_cast<float>(mdk::kH));
-    if (H < 600.0f) area = {44.0f, 112.0f, 1600.0f, 716.0f};
+    if (H < 600.0f || W / H > 1.95f) area = {44.0f, 112.0f, 1600.0f, 716.0f};   // celular deitado
     const float s = jmin(W / area.getWidth(), H / area.getHeight());
     const float x = (W - area.getWidth() * s) * 0.5f - area.getX() * s, y = (H - area.getHeight() * s) * 0.5f - area.getY() * s;
     view->setBounds(0, 0, mdk::kW, mdk::kH);
