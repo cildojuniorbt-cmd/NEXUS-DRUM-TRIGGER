@@ -1,75 +1,118 @@
-# Envia o Nexus MDK1 para o TestFlight (App Store Connect).
-# Rodar em: Actions › "iOS · TestFlight" › Run workflow.
-# Precisa dos segredos do repositório (Settings › Secrets and variables › Actions):
-#   APPLE_TEAM_ID          ID do time (10 letras/números, em developer.apple.com › Membership)
-#   ASC_KEY_ID             ID da chave da API do App Store Connect
-#   ASC_ISSUER_ID          Issuer ID (aparece na página de chaves da API)
-#   ASC_KEY_P8             conteúdo inteiro do arquivo AuthKey_XXXX.p8 (chave com papel Admin)
+# Envia o Nexus MDK1 (iPhone/iPad) para o TestFlight (App Store Connect).
+# Roda sozinho a cada envio para o ramo testflight-iphone, ou em Actions › "iOS · TestFlight" › Run workflow.
+# Segredos do repositório (Settings › Secrets and variables › Actions):
+#   APPLE_TEAM_ID   ID do time Apple
+#   ASC_KEY_ID      ID da chave da API do App Store Connect
+#   ASC_ISSUER_ID   Issuer ID da página de chaves da API
+#   ASC_KEY_P8      conteúdo inteiro do arquivo AuthKey_XXXX.p8
+# Mesmo método dos outros apps da Nexus: o archive sai sem assinatura (a conta não tem
+# aparelhos cadastrados, então não há perfil de desenvolvimento) e a assinatura de
+# distribuição é feita na exportação, pela chave da API.
 name: iOS · TestFlight
 on:
   workflow_dispatch:
     inputs:
       notas:
-        description: "O que testar nesta versão (aparece no TestFlight)"
+        description: "O que testar nesta versão"
         required: false
         default: "Nova versão do Nexus MDK1 para teste."
+  push:
+    branches: [testflight-iphone]
 permissions:
   contents: read
+concurrency:
+  group: testflight-ios
+  cancel-in-progress: false
 jobs:
   testflight:
     runs-on: macos-15
     timeout-minutes: 90
-    env:
-      TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-      KEY_ID: ${{ secrets.ASC_KEY_ID }}
-      ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
     steps:
       - uses: actions/checkout@v4
-      - name: Conferir segredos
+
+      - name: Xcode mais novo da máquina
         run: |
-          for v in TEAM_ID KEY_ID ISSUER_ID; do
-            if [ -z "${!v}" ]; then echo "::error::Falta o segredo do $v (veja o topo deste arquivo)"; exit 1; fi
-          done
-      - name: Chave da API do App Store Connect
-        env:
-          P8: ${{ secrets.ASC_KEY_P8 }}
+          X=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+
+      - name: Versão
         run: |
-          mkdir -p ~/.appstoreconnect/private_keys
-          printf '%s\n' "$P8" > ~/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8
-          echo "KEY_PATH=$HOME/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8" >> $GITHUB_ENV
-      - name: Gerar o projeto Xcode
+          VERSAO=$(sed -n 's/^project(NexusDrumTrigger VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          BUILD=$(( ( $(date -u +%s) - $(date -u -j -f "%Y-%m-%d %H:%M:%S" "2026-01-01 00:00:00" +%s) ) / 60 ))
+          echo "VERSAO=$VERSAO" >> $GITHUB_ENV
+          echo "BUILD=$BUILD" >> $GITHUB_ENV
+          echo "Nexus MDK1 $VERSAO (build $BUILD)"
+
+      - name: Gerar o projeto Xcode (iPhone e iPad)
         run: |
           cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
-                -DCMAKE_XCODE_GENERATE_SCHEME=ON -DNEXUS_BUILD_NUMBER=$((2000 + GITHUB_RUN_NUMBER)) \
-                -DCMAKE_XCODE_ATTRIBUTE_DEVELOPMENT_TEAM=$TEAM_ID \
-                -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_STYLE=Automatic \
-                -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY="Apple Development"
-      - name: Arquivar (assinatura automática pela chave da API)
+                -DCMAKE_XCODE_GENERATE_SCHEME=ON -DNEXUS_BUILD_NUMBER=$BUILD
+
+      - name: Arquivar (sem assinatura)
         run: |
-          xcodebuild -project build-ios/NexusDrumTrigger.xcodeproj -scheme NexusDrumTrigger -configuration Release \
-                     -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build-ios/MDK1.xcarchive \
-                     -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
-                     -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
-                     archive | tail -30
-      - name: Enviar para o App Store Connect (TestFlight)
+          set -o pipefail
+          if ! xcodebuild -project build-ios/NexusDrumTrigger.xcodeproj -scheme NexusDrumTrigger -configuration Release \
+              -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MDK1.xcarchive" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+              archive > "$RUNNER_TEMP/archive.log" 2>&1; then
+            tail -40 "$RUNNER_TEMP/archive.log"
+            msg=$(grep -E "error:" "$RUNNER_TEMP/archive.log" | sort -u | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+            echo "::error title=Falha ao compilar (archive)::${msg}"
+            exit 1
+          fi
+          APP=$(ls -d "$RUNNER_TEMP"/MDK1.xcarchive/Products/Applications/*.app | head -1)
+          echo "APP=$APP" >> $GITHUB_ENV
+          test -f "$APP/Sounds/rusty/sons.json" || { echo "::error::Os sons de fábrica não entraram no app"; exit 1; }
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" "$APP/Info.plist"
+          du -sh "$APP"
+
+      - name: Assinar e enviar ao App Store Connect
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        shell: bash
         run: |
-          cat > ExportOptions.plist <<EOF
+          set -o pipefail
+          if [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::error title=Sem os segredos da Apple::Cadastre ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 e APPLE_TEAM_ID neste repositório."
+            exit 1
+          fi
+          KEY="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          B64=$(printf '%s' "$ASC_KEY_P8" | tr -d '\r' | sed -e '/-----/d' | tr -d ' \n\t')
+          { echo '-----BEGIN PRIVATE KEY-----'; printf '%s' "$B64" | fold -w 64; echo; echo '-----END PRIVATE KEY-----'; } > "$KEY"
+          if ! openssl pkey -in "$KEY" -noout 2>/dev/null; then
+            echo "::error title=Chave .p8 inválida::Cole de novo o conteúdo inteiro do arquivo AuthKey_*.p8 no segredo ASC_KEY_P8."
+            exit 1
+          fi
+          # direitos (entitlements) que o CMake/JUCE gerou, se houver, gravados com assinatura local provisória
+          ENT=$(find build-ios -name "*.entitlements" | head -1)
+          if [ -n "$ENT" ]; then echo "Direitos: $ENT"; cat "$ENT"; codesign --force --sign - --entitlements "$ENT" "$APP"
+          else codesign --force --sign - "$APP"; fi
+          cat > "$RUNNER_TEMP/export.plist" <<PL
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
             <key>method</key><string>app-store-connect</string>
             <key>destination</key><string>upload</string>
-            <key>teamID</key><string>${TEAM_ID}</string>
+            <key>teamID</key><string>$APPLE_TEAM_ID</string>
             <key>signingStyle</key><string>automatic</string>
             <key>uploadSymbols</key><true/>
             <key>manageAppVersionAndBuildNumber</key><false/>
           </dict></plist>
-          EOF
-          xcodebuild -exportArchive -archivePath build-ios/MDK1.xcarchive -exportOptionsPlist ExportOptions.plist \
-                     -exportPath build-ios/export -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
-                     -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" | tail -30
-          echo "Enviado. Em alguns minutos a compilação aparece no App Store Connect › TestFlight."
-          echo "Notas para os testadores: ${{ github.event.inputs.notas }}"
+          PL
+          if ! xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/MDK1.xcarchive" \
+              -exportOptionsPlist "$RUNNER_TEMP/export.plist" -exportPath "$RUNNER_TEMP/export" \
+              -allowProvisioningUpdates -authenticationKeyPath "$KEY" \
+              -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee "$RUNNER_TEMP/export.log"; then
+            msg=$(grep -iE "error" "$RUNNER_TEMP/export.log" | sort -u | head -30 | cut -c1-300 | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')
+            echo "::error title=Falha ao enviar ao App Store Connect::${msg}"
+            exit 1
+          fi
+          echo "::notice title=Enviado::Nexus MDK1 $VERSAO (build $BUILD) enviado ao App Store Connect. Aparece no TestFlight em alguns minutos."
+
       - name: Limpar a chave
         if: always()
-        run: rm -rf ~/.appstoreconnect
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
