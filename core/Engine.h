@@ -94,6 +94,7 @@ struct EngineParams {
     std::atomic<int> eadMic2Input{-1};       // 2º microfone para estéreo real (-1 = nenhum: mono + estéreo virtual)
     // triggers extras do Modo HX (como as entradas 3 a 6 do EAD10): caixa, tom 1 e tom 2 (-1 = sem trigger)
     std::atomic<int> eadExtraIn[3] = {{-1}, {-1}, {-1}};
+    std::atomic<float> padRef[kNumPads]{};   // Módulo: força normal de cada peça no trigger dela (aprendida tocando; guardada com a sessão)
     std::atomic<float> kickRef{0.0f};        // força normal do bumbo no trigger (aprendida tocando; guardada com a sessão)
     std::atomic<float> trigXtalk{0.25f};
     std::atomic<bool> kickMicCheck{true};    // batida fraca no trigger do bumbo: confere no microfone se foi mesmo o bumbo (ou a caixa/tons vibrando o aro)     // crosstalk (como no EAD10): batida no trigger mais fraca que isto × a força normal dos bumbos = vibração de outra peça
@@ -297,6 +298,14 @@ public:
         }
 
         const float bleed = params.bleedReject.load();
+        for (int p = 0; p < kNumPads; ++p) {   // referência de cada peça: acompanha a sensibilidade e volta com a sessão salva
+            const float g = params.pad[p].inputGainDb.load();
+            if (padGainDb[p] > -900.0f && g != padGainDb[p] && padRefV[p] > 0.0f) { padRefV[p] *= dbToLin(g - padGainDb[p]); padRefPub[p] = padRefV[p]; params.padRef[p].store(padRefV[p]); }
+            padGainDb[p] = g;
+            const float pr = params.padRef[p].load();
+            if (pr != padRefPub[p]) { padRefV[p] = std::max(0.0f, pr); padRefPub[p] = pr; }
+        }
+        const float xr = 0.06f + 0.4f * bleed;   // batida abaixo disto × a força normal da peça, com outra peça soando mais forte, é vazamento
         eq.set(params.eqLowDb.load(), params.eqMidDb.load(), params.eqHighDb.load());
         comp.set(params.compThresholdDb.load(), params.compRatio.load(), params.compAttackMs.load(),
                  params.compReleaseMs.load(), params.compMakeupDb.load(), params.compMix.load());
@@ -448,8 +457,19 @@ public:
                     if (ohOn && p >= 7) continue;   // chimbal e pratos vêm dos overheads
                     float others = 0.0f;
                     if (bleed > 0.0f) for (int q = 0; q < active; ++q) if (q != p) others = std::max(others, det[q].recentLevel());
-                    const TriggerEvent ev = det[p].process(x[chan[p]], others * bleed * 0.5f);
-                    if (ev.fired) fire(params.pad[p], p, ev.velocity);
+                    // Vazamento (crosstalk): pico fraco perto do que as outras peças estão tocando E fraco para esta peça.
+                    // Uma batida de verdade junto com outra peça passa, porque fica perto da força normal dela.
+                    // Vazamento (crosstalk). Regra de sempre: pico pequeno perto do que outra peça acabou de tocar.
+                    // Regra nova: pico bem abaixo da força normal DESTA peça enquanto outra está soando (vibração pela estante).
+                    const float ref = padRefV[p];
+                    float rej = others * bleed * 0.5f;
+                    if (ref > 0.0f && bleed > 0.0f) rej = std::max(std::min(rej, 0.6f * ref), others > 0.3f * xr * ref ? xr * ref : 0.0f);
+                    const TriggerEvent ev = det[p].process(x[chan[p]], rej);
+                    if (ev.fired) {
+                        padRefV[p] = ref <= 0.0f ? ev.peak : (ev.peak > ref ? ref * 0.3f + ev.peak * 0.7f : ref * 0.95f + ev.peak * 0.05f);
+                        padRefPub[p] = padRefV[p]; params.padRef[p].store(padRefV[p], std::memory_order_relaxed);
+                        fire(params.pad[p], p, ev.velocity);
+                    }
                 }
             }
 
@@ -728,6 +748,8 @@ private:
     float trigRef[4] = {};
     long long trigIdle[4] = {}, trigStale = 576000;
     float refPub = 0.0f, refGainDb = -1000.0f;
+    float padRefV[kNumPads] = {}, padRefPub[kNumPads] = {}, padGainDb[kNumPads] = {-1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f,
+                                                                                  -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f};
     long long lastCapAt = -1000000; bool lastCapKick = false;
     int pendLeft = 0; float pendVel = 0.0f, pendPeak = 0.0f; long long pendAt = 0; bool micCheck = true;
     long long capSamplesMic = 384;          // duração da captura do reconhecedor do microfone (8 ms)                  // força típica de cada trigger (bumbo + 3 extras), para o crosstalk                   // trigger do bumbo no modo EAD com trigger

@@ -599,6 +599,10 @@ public:
         inPick.onClick = [this] { inputMenu(); };
         sens.setup("SENSIBILIDADE", -12, 24, 0, [this] { return e.params.pad[sel].inputGainDb.load(); }, [this](float v) { e.params.pad[sel].inputGainDb = v; }, [](float v) { return dbText(v); });
         thr.setup("LIMIAR", -60, 0, -36, [this] { return e.params.pad[sel].thresholdDb.load(); }, [this](float v) { e.params.pad[sel].thresholdDb = v; }, [](float v) { return dbText(v, 0); });
+        xtalkM.setup("CROSSTALK", 0, 1, 0.3f, [this] { return e.params.bleedReject.load(); }, [this](float v) { e.params.bleedReject = v; },
+                     [](float v) { return v < 0.01f ? juce::String(u8("desligado")) : juce::String(juce::roundToInt(v * 100)) + "%"; });
+        xtalkM.onChange = [this] { host.changed(); };
+        addAndMakeVisible(xtalkM);
         for (auto* s : {&sens, &thr}) s->onChange = [this] { host.changed(); repaint(); };
         sPrev.onClick = [this] { auto& p = e.params.pad[sel]; p.sound = stepSound(e.soundBank(), p.sound.load(), -1); e.params.manualHit[sel] = 850; host.changed(); repaint(); };
         sNext.onClick = [this] { auto& p = e.params.pad[sel]; p.sound = stepSound(e.soundBank(), p.sound.load(), +1); e.params.manualHit[sel] = 850; host.changed(); repaint(); };
@@ -732,7 +736,9 @@ public:
         auto s = sideRect.reduced(16, 14); s.removeFromTop(36);
         auto inl = s.removeFromTop(40); inPrev.setBounds(inl.removeFromLeft(40)); inNext.setBounds(inl.removeFromRight(40)); inPick.setBounds(inl.reduced(6, 0));
         s.removeFromTop(18 + 10);
-        sens.setBounds(s.removeFromTop(46)); s.removeFromTop(8); thr.setBounds(s.removeFromTop(46)); s.removeFromTop(16);
+        sens.setBounds(s.removeFromTop(46)); s.removeFromTop(8);
+        { auto row = s.removeFromTop(46); thr.setBounds(row.removeFromLeft(row.getWidth() / 2 - 8)); row.removeFromLeft(16); xtalkM.setBounds(row); }   // CROSSTALK vale para todas as peças
+        s.removeFromTop(16);
         s.removeFromTop(20); auto sr = s.removeFromTop(48);
         sPrev.setBounds(sr.removeFromLeft(36).withSizeKeepingCentre(36, 36)); sNext.setBounds(sr.removeFromRight(36).withSizeKeepingCentre(36, 36));
         sPick.setBounds(sPrev.getRight() + 4, sr.getY() - 26, sNext.getX() - sPrev.getRight() - 8, sr.getHeight() + 26);
@@ -799,7 +805,7 @@ public:
 private:
     void updateVisibility() {
         list.setVisible(canais);
-        for (auto* c : std::initializer_list<juce::Component*>{&inPrev, &inNext, &sens, &thr, &sPrev, &sNext, &test, &sPick, &tune}) c->setVisible(!canais);
+        for (auto* c : std::initializer_list<juce::Component*>{&inPrev, &inNext, &sens, &thr, &xtalkM, &sPrev, &sNext, &test, &sPick, &tune}) c->setVisible(!canais);
         inPick.setVisible(!canais && !isOh(sel));
         placeSwap();
         repaint();
@@ -862,7 +868,7 @@ private:
         });
     }
     Slider tune;
-    Slider sens, thr;
+    Slider sens, thr, xtalkM;
     ChannelList list;
 };
 
