@@ -94,6 +94,7 @@ struct EngineParams {
     std::atomic<int> eadMic2Input{-1};       // 2º microfone para estéreo real (-1 = nenhum: mono + estéreo virtual)
     // triggers extras do Modo HX (como as entradas 3 a 6 do EAD10): caixa, tom 1 e tom 2 (-1 = sem trigger)
     std::atomic<int> eadExtraIn[3] = {{-1}, {-1}, {-1}};
+    std::atomic<float> kickRef{0.0f};        // força normal do bumbo no trigger (aprendida tocando; guardada com a sessão)
     std::atomic<float> trigXtalk{0.25f};
     std::atomic<bool> kickMicCheck{true};    // batida fraca no trigger do bumbo: confere no microfone se foi mesmo o bumbo (ou a caixa/tons vibrando o aro)     // crosstalk (como no EAD10): batida no trigger mais fraca que isto × a força normal dos bumbos = vibração de outra peça
     std::atomic<bool> eadMicDetect{false};   // também reconhecer as outras peças pelo microfone (o bumbo vem só do trigger)
@@ -249,7 +250,15 @@ public:
         if (kickTrig) kdet.configure(settingsOf(params.zone[0]));
         micCheck = params.kickMicCheck.load() && !params.bypass.load();
         capSamplesMic = static_cast<long long>(0.008 * fs);
-        { const float d = static_cast<float>(std::exp(-static_cast<double>(n) / (fs * 6.0))); for (auto& r : trigRef) r *= d; }
+        for (auto& t : trigIdle) t = std::min<long long>(t + n, 1LL << 40);   // tempo sem batida nem vazamento em cada trigger
+        trigStale = static_cast<long long>(12.0 * fs);
+        {   // referência do bumbo: acompanha a sensibilidade e volta com a sessão salva
+            const float g = params.zone[0].inputGainDb.load();
+            if (refGainDb > -900.0f && g != refGainDb && trigRef[0] > 0.0f) { trigRef[0] *= dbToLin(g - refGainDb); refPub = trigRef[0]; params.kickRef.store(refPub); }
+            refGainDb = g;
+            const float pr = params.kickRef.load();
+            if (pr != refPub) { trigRef[0] = std::max(0.0f, pr); trigIdle[0] = trigStale; refPub = pr; }
+        }
         // triggers extras (caixa, tom 1, tom 2): cada um na sua entrada, com filtro largo de trigger
         for (int k = 0; k < 3; ++k) {
             const int in = params.eadExtraIn[k].load();
@@ -394,16 +403,16 @@ public:
                 if (kickTrig) { // bumbo pelo trigger físico (a força vem do pico do trigger)
                     const TriggerEvent ev = kdet.process(x[trigIn]);
                     if (pendLeft > 0 && --pendLeft == 0) {   // o microfone não deu resposta a tempo: decide pela força
-                        if (pendPeak >= std::max(0.0f, params.trigXtalk.load()) * 1.6f * trigRef[0]) acceptKick(pendVel, pendPeak, pendAt);
-                        else status.xtalkRejected.fetch_add(1);
+                        if (!refKnown(0) || pendPeak >= std::max(0.0f, params.trigXtalk.load()) * 1.6f * trigRef[0]) acceptKick(pendVel, pendPeak, pendAt);
+                        else rejectHit(0);
                     }
                     if (ev.fired) {
-                        const int d = xtalkClass(0, ev.peak);
-                        if (d == 0) status.xtalkRejected.fetch_add(1);
+                        const int d = xtalkClass(0, ev.peak, micCheck);
+                        if (d == 0) rejectHit(0);
                         else if (d == 2 && micCheck) {   // em dúvida: pergunta ao microfone
                             const long long now = static_cast<long long>(clock) + i;
                             if (now - lastCapAt <= static_cast<long long>(0.012 * fs)) {   // o microfone acabou de ouvir esta batida
-                                if (lastCapKick) acceptKick(ev.velocity, ev.peak, now); else status.xtalkRejected.fetch_add(1);
+                                if (lastCapKick) acceptKick(ev.velocity, ev.peak, now); else rejectHit(0);
                             } else {   // espera a análise do microfone (até ~16 ms)
                                 if (pendLeft > 0) acceptKick(pendVel, pendPeak, pendAt);
                                 pendLeft = static_cast<int>(0.016 * fs); pendVel = ev.velocity; pendPeak = ev.peak; pendAt = now;
@@ -414,23 +423,19 @@ public:
                 }
                 for (int k = 0; k < 3; ++k) if (xin[k] >= 0) {
                     const TriggerEvent ev = xdet[k].process(x[xin[k]]);
-                    if (ev.fired && xtalkClass(1 + k, ev.peak) == 0) status.xtalkRejected.fetch_add(1);
+                    if (ev.fired && xtalkClass(1 + k, ev.peak, false) == 0) rejectHit(1 + k);
                     else if (ev.fired) { updRef(1 + k, ev.peak); fire(params.zone[kExtraZone[k]], kExtraZone[k], ev.velocity); }
                 }
                 SpectralHit sh;
                 if (sdet.process(m, sh)) {
                     {   // guarda o que o microfone ouviu por último (tinha bumbo?)
-                        float mx = 0.0f, kick = 0.0f;
-                        for (int j = 0; j < sh.count; ++j) { mx = std::max(mx, sh.level[j]); if (sh.zone[j] == 0) kick = sh.level[j]; }
-                        lastCapKick = kick > 0.0f && kick >= 0.4f * mx; lastCapAt = static_cast<long long>(clock) + i;
+                        lastCapKick = micHeardKick(sh); lastCapAt = static_cast<long long>(clock) + i;
                     }
                     if (pendLeft > 0) {
                         const long long now = static_cast<long long>(clock) + i;
                         if (now - pendAt >= capSamplesMic - static_cast<long long>(0.006 * fs)) {   // a captura do microfone é desta batida (o som pelo ar e a vibração pelo aro chegam quase juntos)
-                            float mx = 0.0f, kick = 0.0f;
-                            for (int j = 0; j < sh.count; ++j) { mx = std::max(mx, sh.level[j]); if (sh.zone[j] == 0) kick = sh.level[j]; }
-                            if (kick > 0.0f && kick >= 0.4f * mx) acceptKick(pendVel, pendPeak, pendAt);
-                            else status.xtalkRejected.fetch_add(1);
+                            if (lastCapKick) acceptKick(pendVel, pendPeak, pendAt);
+                            else rejectHit(0);
                             pendLeft = 0;
                         }
                     }
@@ -566,16 +571,38 @@ private:
 
     // Crosstalk: cada trigger guarda a força típica das batidas dele; um pico bem mais fraco que isso
     // é a vibração de outra peça chegando pelo aro/estante (caixa batendo no trigger do bumbo, por exemplo).
-    // 0 = vibração de outra peça (ignora), 1 = batida certa, 2 = em dúvida (fraca: confere no microfone)
-    int xtalkClass(int t, float peak) const {
+    // 0 = vibração de outra peça (ignora), 1 = batida certa, 2 = em dúvida (confere no microfone).
+    // A referência vale enquanto o trigger estiver recebendo batidas ou vazamentos; depois de ~12 s parado ela é reaprendida.
+    bool refKnown(int t) const { return trigRef[t] > 0.0f && trigIdle[t] < trigStale; }
+    int xtalkClass(int t, float peak, bool mic) const {
         const float xt = std::min(0.8f, std::max(0.0f, params.trigXtalk.load(std::memory_order_relaxed)));
         const float ref = trigRef[t];
-        if (ref <= 0.0f || xt <= 0.0f) return 1;
-        if (peak < xt * ref) return 0;
-        if (peak < std::min(0.9f, xt * 2.4f) * ref) return 2;
-        return 1;
+        if (xt <= 0.0f || ref <= 0.0f) return 1;                     // ainda não conhece a força deste trigger: aprende com as primeiras batidas
+        if (t == 0 && params.calibZone.load(std::memory_order_relaxed) == 0) return 1;   // CALIBRAR o bumbo: toda batida vale
+        const float sure = std::min(0.9f, xt * 2.4f) * ref;
+        if (!mic) return peak < xt * ref ? 0 : 1;
+        if (trigIdle[t] >= trigStale) return peak >= sure ? 1 : 2;   // voltou depois de um tempo parado: fraca, o microfone decide
+        if (peak < 0.5f * xt * ref) return 0;                        // muito fraco: vibração de outra peça
+        return peak < sure ? 2 : 1;
     }
-    void updRef(int t, float peak) { float& ref = trigRef[t]; ref = ref <= 0.0f ? peak : ref * 0.8f + peak * 0.2f; }
+    void updRef(int t, float peak) {
+        float& ref = trigRef[t];
+        const bool cal = t == 0 && params.calibZone.load(std::memory_order_relaxed) == 0;
+        ref = ref <= 0.0f ? peak : (peak > ref ? ref * 0.3f + peak * 0.7f : (cal ? ref * 0.5f + peak * 0.5f : ref * 0.85f + peak * 0.15f));
+        trigIdle[t] = 0;
+        if (t == 0) { refPub = ref; params.kickRef.store(ref, std::memory_order_relaxed); }
+    }
+    void rejectHit(int t) { trigIdle[t] = 0; status.xtalkRejected.fetch_add(1); }
+    // O microfone ouviu bumbo nesta batida? O grave do bumbo tem de ser pelo menos tão forte quanto a caixa e os tons
+    // (são eles que fazem o casco do bumbo vibrar); chimbal e pratos não entram na conta.
+    static bool micHeardKick(const SpectralHit& sh) {
+        float drums = 0.0f, kick = 0.0f;
+        for (int j = 0; j < sh.count; ++j) {
+            if (sh.zone[j] == 0) kick = sh.level[j];
+            else if (sh.zone[j] != 2 && sh.zone[j] != 5) drums = std::max(drums, sh.level[j]);
+        }
+        return kick > 0.0f && kick >= 0.7f * drums;
+    }
     void acceptKick(float vel, float peak, long long at) {
         updRef(0, peak);
         if (params.autoAlign.load() && alnPending < 0) alnPending = at;
@@ -699,6 +726,8 @@ private:
     SpectralDetector sdet;
     TriggerDetector kdet;
     float trigRef[4] = {};
+    long long trigIdle[4] = {}, trigStale = 576000;
+    float refPub = 0.0f, refGainDb = -1000.0f;
     long long lastCapAt = -1000000; bool lastCapKick = false;
     int pendLeft = 0; float pendVel = 0.0f, pendPeak = 0.0f; long long pendAt = 0; bool micCheck = true;
     long long capSamplesMic = 384;          // duração da captura do reconhecedor do microfone (8 ms)                  // força típica de cada trigger (bumbo + 3 extras), para o crosstalk                   // trigger do bumbo no modo EAD com trigger

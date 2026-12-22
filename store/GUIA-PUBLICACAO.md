@@ -5,7 +5,7 @@ Tudo o que é código e imagem já está pronto neste repositório. Falta só o 
 
 - Repositório: `cildojuniorbt-cmd/NEXUS-DRUM-TRIGGER` (ramo `main`)
 - Identificador do app (as duas lojas): **`com.nexusworksdigital.drumtrigger`**
-- Nome: **Nexus MDK1** · Versão: **0.9.9**
+- Nome: **Nexus MDK1** · Versão: **0.9.10**
 - Textos, respostas dos formulários e lista de imagens: [`TEXTOS-DAS-LOJAS.md`](TEXTOS-DAS-LOJAS.md)
 - Política de privacidade: https://nexusworksdigital.com.br/nexus-drum-trigger/privacidade.html
 - Imagens das lojas no site: `https://nexusworksdigital.com.br/play/nexus-mdk1/…` e `…/appstore/nexus-mdk1/…`
@@ -63,7 +63,7 @@ App Store Connect › *TestFlight* (o processamento da Apple leva mais alguns mi
 O número da compilação sobe sozinho (2000 + número da execução).
 
 ### 4. Publicar
-1. App Store Connect › o app › *Distribuição › versão 0.9.9*: textos, palavras-chave, URLs, capturas (iPhone 6,9" e iPad 13"), “Notas para a revisão”.
+1. App Store Connect › o app › *Distribuição › versão 0.9.10*: textos, palavras-chave, URLs, capturas (iPhone 6,9" e iPad 13"), “Notas para a revisão”.
 2. *Privacidade do app*: “Nenhum dado coletado”. *Classificação etária*: tudo “Nenhum” (4+). Preço: Grátis.
 3. Escolher a compilação do TestFlight → *Adicionar para revisão* → *Enviar*.
 

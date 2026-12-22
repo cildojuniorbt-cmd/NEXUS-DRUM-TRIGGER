@@ -724,6 +724,30 @@ int main() {
         Run r2 = run(e2, c);
         CHECK(r2.hits[0] == 9, "crosstalk desligado: tudo que passa do limiar dispara");
     }
+    { // Crosstalk: trecho longo só de caixa não vira bumbo; a força aprendida volta com a sessão; mexer na sensibilidade acompanha
+        auto mk = [](Engine& e) { setup(e); e.params.mode = static_cast<int>(Mode::Hybrid); e.params.eadKickTrigger = true; e.params.eadTrigInput = 1; e.params.eadMicInput = 0; e.params.kickMicCheck = false; };
+        Engine e; mk(e);
+        auto c = silence(2, 48000 * 24);
+        for (int k = 0; k < 4; ++k) addHit(c[1], 2400 + static_cast<size_t>(k) * 12000, 0.8f, 90.0f);
+        for (int k = 0; k < 36; ++k) addHit(c[1], 60000 + static_cast<size_t>(k) * 24000, 0.12f, 200.0f);   // 18 s só de vazamento da caixa
+        addHit(c[1], 48000 * 23, 0.8f, 90.0f);
+        Run r = run(e, c);
+        CHECK(r.hits[0] == 5 && e.status.xtalkRejected.load() == 36, "crosstalk: 18 s só de caixa não disparam o bumbo; o bumbo volta certo");
+        const float learned = e.params.kickRef.load();
+        Engine e2; mk(e2); e2.params.kickRef = learned;                         // sessão reaberta: começa já sabendo a força do bumbo
+        auto c2 = silence(2, 48000 * 2);
+        for (int k = 0; k < 3; ++k) addHit(c2[1], 2400 + static_cast<size_t>(k) * 12000, 0.12f, 200.0f);
+        addHit(c2[1], 60000, 0.8f, 90.0f);
+        Run r2 = run(e2, c2);
+        CHECK(learned > 0.0f && r2.hits[0] == 1, "crosstalk: a força do bumbo aprendida vale ao reabrir (caixa antes do 1º bumbo não dispara)");
+        Engine e3; mk(e3); e3.params.kickRef = learned; e3.params.zone[0].inputGainDb = e3.params.zone[0].inputGainDb.load();
+        auto c3 = silence(2, 48000);
+        { std::vector<float> L(64), R(64); const float* ins[2] = {c3[0].data(), c3[1].data()}; e3.processBlock(ins, 2, L.data(), R.data(), 64); }
+        e3.params.zone[0].inputGainDb = e3.params.zone[0].inputGainDb.load() - 12.0f;   // baixou a sensibilidade 12 dB
+        addHit(c3[1], 4800, 0.8f, 90.0f); addHit(c3[1], 28800, 0.8f, 90.0f);
+        Run r3 = run(e3, c3);
+        CHECK(r3.hits[0] == 2, "crosstalk: baixar a sensibilidade não faz o bumbo sumir");
+    }
     std::printf("\n%s (%d falha%s)\n", failures ? "TESTES FALHARAM" : "TODOS OS TESTES PASSARAM", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }
