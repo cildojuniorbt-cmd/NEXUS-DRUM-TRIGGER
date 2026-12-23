@@ -94,6 +94,11 @@ struct EngineParams {
     std::atomic<int> eadMic2Input{-1};       // 2º microfone para estéreo real (-1 = nenhum: mono + estéreo virtual)
     // triggers extras do Modo HX (como as entradas 3 a 6 do EAD10): caixa, tom 1 e tom 2 (-1 = sem trigger)
     std::atomic<int> eadExtraIn[3] = {{-1}, {-1}, {-1}};
+    // Mapa de vazamento do Módulo: quanto de uma batida na peça q chega no trigger da peça p (aprendido tocando cada peça sozinha).
+    std::atomic<float> xtMap[kNumPads][kNumPads]{};   // [q][p], fração do pico de q
+    std::atomic<int> xtCount[kNumPads]{};             // quantas batidas de q já foram medidas (0 = ainda não aprendida)
+    std::atomic<bool> xtSmart{true};                  // usa o mapa e a força de cada peça (desligado = só o controle CROSSTALK)
+    std::atomic<bool> xtLearn{false};                 // modo APRENDER VAZAMENTO ligado
     std::atomic<float> padRef[kNumPads]{};   // Módulo: força normal de cada peça no trigger dela (aprendida tocando; guardada com a sessão)
     std::atomic<float> kickRef{0.0f};        // força normal do bumbo no trigger (aprendida tocando; guardada com a sessão)
     std::atomic<float> trigXtalk{0.25f};
@@ -159,7 +164,8 @@ struct EngineStatus {
     std::atomic<float> outputLevel{0.0f};
     std::atomic<float> gainReductionDb{0.0f};
     std::atomic<int> calibCount{0};
-    std::atomic<unsigned> xtalkRejected{0};   // batidas ignoradas como vibração de outra peça (crosstalk)      // batidas capturadas na calibração em andamento
+    std::atomic<unsigned> xtalkRejected{0};
+    std::atomic<unsigned> xtLearnHits{0};     // batidas medidas no APRENDER VAZAMENTO   // batidas ignoradas como vibração de outra peça (crosstalk)      // batidas capturadas na calibração em andamento
     std::atomic<int> calibDone{-1};      // última zona calibrada (para a interface avisar)
     std::atomic<int> learnedInput{-1};   // entrada em que a batida foi ouvida (modo Aprender)
     std::atomic<int> learnedZone{-1};    // peça reconhecida (modo Aprender, EAD)
@@ -305,7 +311,11 @@ public:
             const float pr = params.padRef[p].load();
             if (pr != padRefPub[p]) { padRefV[p] = std::max(0.0f, pr); padRefPub[p] = pr; }
         }
-        const float xr = 0.06f + 0.4f * bleed;   // batida abaixo disto × a força normal da peça, com outra peça soando mais forte, é vazamento
+        const float xr = 0.06f + 0.4f * bleed;
+        const bool smart = params.xtSmart.load(), learning = params.xtLearn.load() && mode == Mode::Module;
+        if (!learning) capLeft = 0;
+        for (int q = 0; q < kNumPads; ++q) { xtN[q] = params.xtCount[q].load(std::memory_order_relaxed);
+            if (xtN[q] > 0) for (int p = 0; p < kNumPads; ++p) xtM[q][p] = params.xtMap[q][p].load(std::memory_order_relaxed); }   // batida abaixo disto × a força normal da peça, com outra peça soando mais forte, é vazamento
         eq.set(params.eqLowDb.load(), params.eqMidDb.load(), params.eqHighDb.load());
         comp.set(params.compThresholdDb.load(), params.compRatio.load(), params.compAttackMs.load(),
                  params.compReleaseMs.load(), params.compMakeupDb.load(), params.compMix.load());
@@ -455,21 +465,37 @@ public:
                 const bool ohOn = params.ohEnabled.load(std::memory_order_relaxed);
                 for (int p = 0; p < active; ++p) {
                     if (ohOn && p >= 7) continue;   // chimbal e pratos vêm dos overheads
-                    float others = 0.0f;
-                    if (bleed > 0.0f) for (int q = 0; q < active; ++q) if (q != p) others = std::max(others, det[q].recentLevel());
-                    // Vazamento (crosstalk): pico fraco perto do que as outras peças estão tocando E fraco para esta peça.
-                    // Uma batida de verdade junto com outra peça passa, porque fica perto da força normal dela.
-                    // Vazamento (crosstalk). Regra de sempre: pico pequeno perto do que outra peça acabou de tocar.
-                    // Regra nova: pico bem abaixo da força normal DESTA peça enquanto outra está soando (vibração pela estante).
+                    // Vazamento (crosstalk) entre os triggers:
+                    //  - peça q já aprendida (APRENDER VAZAMENTO): o que chega dela neste trigger é conhecido; só rejeita o que cabe nessa medida
+                    //  - peça q não aprendida: regra geral do controle CROSSTALK
+                    float others = 0.0f, rej = 0.0f;
+                    if (bleed > 0.0f && !learning) for (int q = 0; q < active; ++q) {
+                        if (q == p || chan[q] == chan[p]) continue;
+                        const float lv = det[q].recentLevel();
+                        if (smart && xtN[q] > 0) rej += lv * xtM[q][p] * 1.4f;   // várias peças juntas: os vazamentos se somam
+                        else others = std::max(others, lv);
+                    }
                     const float ref = padRefV[p];
-                    float rej = others * bleed * 0.5f;
-                    if (ref > 0.0f && bleed > 0.0f) rej = std::max(std::min(rej, 0.6f * ref), others > 0.3f * xr * ref ? xr * ref : 0.0f);
+                    if (others > 0.0f) {
+                        float r2 = others * bleed * 0.5f;
+                        if (smart && ref > 0.0f) r2 = std::max(std::min(r2, 0.6f * ref), others > 0.3f * xr * ref ? xr * ref : 0.0f);
+                        rej = std::max(rej, r2);
+                    }
+                    if (smart && ref > 0.0f) rej = std::min(rej, 0.5f * ref);   // batida com a força normal da peça nunca é cortada
                     const TriggerEvent ev = det[p].process(x[chan[p]], rej);
                     if (ev.fired) {
+                        if (learning && capLeft == 0) {   // começa a medir: 25 ms com o maior nível de cada trigger
+                            capLeft = static_cast<int>(0.025 * fs);
+                            for (int q = 0; q < kNumPads; ++q) capMax[q] = q < active ? det[q].recentLevel() : 0.0f;
+                        }
                         padRefV[p] = ref <= 0.0f ? ev.peak : (ev.peak > ref ? ref * 0.3f + ev.peak * 0.7f : ref * 0.95f + ev.peak * 0.05f);
                         padRefPub[p] = padRefV[p]; params.padRef[p].store(padRefV[p], std::memory_order_relaxed);
                         fire(params.pad[p], p, ev.velocity);
                     }
+                }
+                if (capLeft > 0) {
+                    for (int q = 0; q < active; ++q) capMax[q] = std::max(capMax[q], det[q].lastLevel());
+                    if (--capLeft == 0) learnXtalk(active, chan);
                 }
             }
 
@@ -630,6 +656,25 @@ private:
         fire(params.zone[0], 0, vel);
     }
 
+    // APRENDER VAZAMENTO: terminou a medida de uma batida. A peça tocada é a de maior nível; se outra ficou perto
+    // (duas peças juntas), a batida não serve. Guarda, para cada outro trigger, a maior fração que já chegou nele.
+    void learnXtalk(int active, const int* chan) {
+        int q = -1; float mx = 0.0f;
+        for (int k = 0; k < active; ++k) if (capMax[k] > mx) { mx = capMax[k]; q = k; }
+        if (q < 0 || mx <= 0.0f) return;
+        for (int k = 0; k < active; ++k) if (chan[k] != chan[q] && capMax[k] > 0.6f * mx) return;
+        const int n = params.xtCount[q].load();
+        for (int k = 0; k < active; ++k) {
+            if (chan[k] == chan[q]) { params.xtMap[q][k].store(0.0f); continue; }
+            const float r = std::min(0.6f, capMax[k] / mx);
+            params.xtMap[q][k].store(n > 0 ? std::max(params.xtMap[q][k].load(), r) : r);
+        }
+        padRefV[q] = n > 0 && padRefV[q] > 0.0f ? padRefV[q] * 0.5f + mx * 0.5f : mx;   // a força normal da peça, medida com ela sozinha
+        padRefPub[q] = padRefV[q]; params.padRef[q].store(padRefV[q]);
+        params.xtCount[q].store(std::min(n + 1, 99));
+        status.xtLearnHits.fetch_add(1);
+    }
+
     void onSpectral(const SpectralHit& sh) {
         if (params.learn.load() && params.calibZone.load() < 0 && micDetect) {
             int best = -1; float bl = 0.0f;
@@ -748,6 +793,8 @@ private:
     float trigRef[4] = {};
     long long trigIdle[4] = {}, trigStale = 576000;
     float refPub = 0.0f, refGainDb = -1000.0f;
+    float xtM[kNumPads][kNumPads] = {}, capMax[kNumPads] = {};
+    int xtN[kNumPads] = {}, capLeft = 0;
     float padRefV[kNumPads] = {}, padRefPub[kNumPads] = {}, padGainDb[kNumPads] = {-1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f,
                                                                                   -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f, -1000.0f};
     long long lastCapAt = -1000000; bool lastCapKick = false;

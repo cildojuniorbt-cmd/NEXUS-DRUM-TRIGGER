@@ -52,6 +52,9 @@ inline std::vector<ParamEntry> makeParamTable(nexus::EngineParams& p) {
     B("limOn", p.limiterOn); F("limCeil", p.limiterCeilDb); I("mixPreset", p.mixPreset);
     for (int k = 0; k < 3; ++k) I("eadExtraIn" + juce::String(k), p.eadExtraIn[k]);
     for (int k = 0; k < nexus::kNumPads; ++k) F("padRef" + juce::String(k), p.padRef[k]);
+    B("xtSmart", p.xtSmart);
+    for (int q = 0; q < nexus::kNumPads; ++q) { I("xtN" + juce::String(q), p.xtCount[q]);
+        for (int k = 0; k < nexus::kNumPads; ++k) F("xt" + juce::String(q) + "_" + juce::String(k), p.xtMap[q][k]); }
     F("xtalk", p.trigXtalk); B("kickMicChk", p.kickMicCheck); F("kickRef", p.kickRef);
     return t;
 }

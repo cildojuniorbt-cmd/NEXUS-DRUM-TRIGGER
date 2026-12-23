@@ -748,6 +748,29 @@ int main() {
         Run r3 = run(e3, c3);
         CHECK(r3.hits[0] == 2, "crosstalk: baixar a sensibilidade não faz o bumbo sumir");
     }
+    { // Módulo: mapa de vazamento aprendido (APRENDER VAZAMENTO) e a opção de desligar
+        auto mk = [](Engine& e) { setup(e); e.params.mode = static_cast<int>(Mode::Module); e.params.activePads = 3;
+                                  for (int p = 0; p < 3; ++p) e.params.pad[p].inputChannel = p; };
+        auto both = [](std::vector<std::vector<float>>& c, int src, size_t at, float v, float leak) {   // batida em src + vibração nos outros dois
+            for (int k = 0; k < 3; ++k) addHit(c[static_cast<size_t>(k)], at + (k == src ? 0 : 24), k == src ? v : v * leak, k == src ? 120.0f : 150.0f); };
+        Engine e; mk(e);
+        auto learn = silence(3, 48000 * 5);
+        for (int p = 0; p < 3; ++p) for (int k = 0; k < 3; ++k) both(learn, p, static_cast<size_t>(4800 + p * 72000 + k * 19200), 0.7f, 0.2f);
+        e.params.xtLearn = true; run(e, learn); e.params.xtLearn = false;
+        const float m01 = e.params.xtMap[0][1].load();
+        CHECK(e.params.xtCount[0].load() == 3 && e.params.xtCount[2].load() == 3 && m01 > 0.1f && m01 < 0.35f, "mapa de vazamento: cada peça tocada sozinha é medida (3 batidas, ~20%)");
+        auto play = silence(3, 48000 * 4);
+        for (int k = 0; k < 6; ++k) both(play, 0, static_cast<size_t>(4800 + k * 24000), 0.9f, 0.2f);          // só a peça 0 toca, forte
+        for (int k = 0; k < 6; ++k) addHit(play[1], static_cast<size_t>(16800 + k * 24000), 0.12f, 120.0f);     // ghost note na peça 1, sozinha
+        const unsigned h0 = e.status.hitCount[0].load(), h1 = e.status.hitCount[1].load(), h2 = e.status.hitCount[2].load();
+        run(e, play);
+        CHECK(e.status.hitCount[0].load() - h0 == 6 && e.status.hitCount[1].load() - h1 == 6 && e.status.hitCount[2].load() - h2 == 0,
+              "mapa de vazamento: vibração de 20% não dispara as outras peças e a ghost note passa");
+        Engine o; mk(o); o.params.xtSmart = false;   // desligado: vale só o controle CROSSTALK (como antes)
+        for (int q = 0; q < 3; ++q) { o.params.xtCount[q] = 3; for (int k = 0; k < 3; ++k) o.params.xtMap[q][k] = 0.5f; }
+        Run r = run(o, play);
+        CHECK(r.hits[0] == 6 && r.hits[1] >= 6 && r.hits[2] >= 6, "filtro inteligente desligado: o mapa é ignorado");
+    }
     std::printf("\n%s (%d falha%s)\n", failures ? "TESTES FALHARAM" : "TODOS OS TESTES PASSARAM", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;
 }

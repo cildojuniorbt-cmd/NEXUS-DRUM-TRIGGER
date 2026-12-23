@@ -1213,6 +1213,19 @@ public:
         phaseT.get = [this] { return e.params.micInvert.load(); }; phaseT.set = [this](bool v) { e.params.micInvert = v; };
         phaseT.onChange = [this] { host.changed(); repaint(); };
         for (auto* c : std::initializer_list<juce::Component*>{&alignSl, &alignAuto, &phaseT}) addChildComponent(c);
+        // Módulo: mapa de vazamento entre os triggers
+        xtOn.get = [this] { return e.params.xtSmart.load(); }; xtOn.set = [this](bool v) { e.params.xtSmart = v; if (!v) e.params.xtLearn = false; };
+        xtOn.onChange = [this] { host.changed(); repaint(); };
+        xtLearnB.style = Button::Outline; xtLearnB.fontSize = 13.0f;
+        xtLearnB.onClick = [this] {
+            const bool on = !e.params.xtLearn.load();
+            if (on && e.params.mode.load() != static_cast<int>(nexus::Mode::Module)) { xtHintT = 30 * 4; repaint(); return; }   // só faz sentido no Módulo
+            if (on) { e.params.xtSmart = true; xtLearnT = 30 * 90; }
+            e.params.xtLearn = on; host.changed(); repaint();
+        };
+        xtClearB.style = Button::Flat; xtClearB.fontSize = 12.5f;
+        xtClearB.onClick = [this] { e.params.xtLearn = false; for (auto& n : e.params.xtCount) n = 0; host.changed(); repaint(); };
+        for (auto* c : std::initializer_list<juce::Component*>{&xtOn, &xtLearnB, &xtClearB}) addChildComponent(c);
         // --- MIDI
         for (auto* c : std::initializer_list<juce::Component*>{&midiIn, &midiOut, &midiOn, &midiCh, &midiRescan, &mapView}) addChildComponent(c);
         midiOn.get = [this] { return e.params.midiOutOn.load(); }; midiOn.set = [this](bool v) { e.params.midiOutOn = v; }; midiOn.onChange = [this] { host.changed(); };
@@ -1253,7 +1266,8 @@ public:
         selector.setVisible(t == 0);
         for (int k = 0; k < 3; ++k) { chPrev[k].setVisible(t == 0); chNext[k].setVisible(t == 0); }
         for (int k = 0; k < 2; ++k) { ohPrev[k].setVisible(t == 0); ohNext[k].setVisible(t == 0); }
-        for (auto* c : std::initializer_list<juce::Component*>{&alignSl, &alignAuto, &phaseT}) c->setVisible(t == 0);
+        for (auto* c : std::initializer_list<juce::Component*>{&alignSl, &alignAuto, &phaseT, &xtOn, &xtLearnB, &xtClearB}) c->setVisible(t == 0);
+        if (t != 0) e.params.xtLearn = false;
         for (auto* c : std::initializer_list<juce::Component*>{&midiIn, &midiOut, &midiOn, &midiCh, &midiRescan, &mapView}) c->setVisible(t == 1);
         for (auto& s : sw) s.setVisible(t == 2);
         for (auto& f : fx) f.setVisible(t == 2);
@@ -1281,6 +1295,16 @@ public:
         { const bool aa = e.params.autoAlign.load(); alignAuto.setButtonText(aa ? "CANCELAR" : "AUTO"); alignAuto.active = aa;
           const unsigned ad = e.status.alignDone.load(); if (ad != lastAlignDone) { lastAlignDone = ad; host.changed(); alignSl.repaint(); } }
         if (tab == 2) repaint(previewRect);
+        {   // APRENDER VAZAMENTO: para sozinho depois de 90 s; salva quando mede uma batida nova
+            const bool ln = e.params.xtLearn.load();
+            if (ln && --xtLearnT <= 0) { e.params.xtLearn = false; host.changed(); }
+            const unsigned h = e.status.xtLearnHits.load();
+            if (h != lastXtHits) { lastXtHits = h; host.changed(); }
+            const juce::String bt = ln ? u8("CONCLUIR") : u8("APRENDER");
+            if (xtLearnB.getButtonText() != bt) { xtLearnB.setButtonText(bt); xtLearnB.active = ln; xtLearnB.repaint(); }
+            if (xtHintT > 0) --xtHintT;
+            if (tab == 0) repaint(xtRect);
+        }
     }
     void paint(juce::Graphics& g) override {
         auto c = contentRect;
@@ -1293,6 +1317,22 @@ public:
                 g.setColour(amber); g.setFont(body(12.0f));
                 g.drawFittedText(u8("Latência alta para tocar ao vivo. No Windows, escolha ASIO em \"Audio device type\" (o driver da sua interface) e buffer de 64 a 128. Sem driver ASIO: \"Windows Audio (Low Latency Mode)\"."),
                                  devRect.reduced(18, 14).removeFromBottom(40), juce::Justification::centredLeft, 2);
+            }
+            {   // Módulo: vazamento entre os triggers
+                auto x = xtRect;
+                g.setColour(dim.withAlpha(0.35f)); g.fillRect(x.getX(), x.getY() - 8, x.getWidth(), 1);
+                auto top = x.removeFromTop(20);
+                int n = 0; for (auto& c : e.params.xtCount) if (c.load() > 0) ++n;
+                const bool ln = e.params.xtLearn.load(), on = e.params.xtSmart.load();
+                label(g, u8("MÓDULO · VAZAMENTO ENTRE TRIGGERS"), top, raj(14.0f), accent);
+                if (xtHintT > 0) label(g, u8("troque para o MÓDULO para aprender"), top, mono(12.0f), amber, juce::Justification::centredRight);
+                else label(g, !on ? juce::String(u8("desligado")) : (ln ? u8("ouvindo… ") : juce::String()) + juce::String(n) + (n == 1 ? u8(" peça aprendida") : u8(" peças aprendidas")),
+                      top, mono(12.0f), !on ? dim : (ln ? amber : accent), juce::Justification::centredRight);
+                label(g, u8("FILTRO INTELIGENTE"), xtOn.getBounds().translated(60, 0).withWidth(170), raj(13.0f), on ? text : dim);
+                g.setColour(ln ? amber : dim); g.setFont(body(12.0f));
+                g.drawFittedText(ln ? u8("Toque cada peça SOZINHA, 3 vezes, uma de cada vez (inclusive pratos com trigger). Depois aperte CONCLUIR.")
+                                    : u8("APRENDER mede quanto cada peça vibra os outros triggers. Desligado: vale só o controle CROSSTALK da tela do Módulo."),
+                                 x.removeFromBottom(32), juce::Justification::centredLeft, 2);
             }
             box(g, chRect.toFloat());
             auto r = chRect.reduced(18, 12);
@@ -1375,6 +1415,11 @@ public:
         for (int k = 0; k < 3; ++k) { auto row = chRow(k); row.removeFromTop(24); auto f = row.removeFromTop(40); chPrev[k].setBounds(f.removeFromLeft(40)); chNext[k].setBounds(f.removeFromRight(40)); }
         { auto oh = chRow(3); oh.removeFromTop(24); oh = oh.removeFromTop(40);
           for (int k = 0; k < 2; ++k) { auto f = oh.removeFromLeft(oh.getWidth() / (2 - k)).reduced(k == 0 ? 0 : 6, 0); ohPrev[k].setBounds(f.removeFromLeft(40)); ohNext[k].setBounds(f.removeFromRight(40)); } }
+        { xtRect = devRect.reduced(18, 14); xtRect.removeFromBottom(46); xtRect = xtRect.removeFromBottom(100);
+          auto row = xtRect.withTrimmedTop(24).removeFromTop(38);
+          xtOn.setBounds(row.removeFromLeft(52).withSizeKeepingCentre(52, 26)); row.removeFromLeft(180);
+          xtClearB.setBounds(row.removeFromRight(86).withSizeKeepingCentre(86, 32)); row.removeFromRight(8);
+          xtLearnB.setBounds(row.removeFromRight(juce::jmin(210, row.getWidth())).withSizeKeepingCentre(juce::jmin(210, row.getWidth()), 34)); }
         { auto al = chRow(4); al.removeFromTop(24); al = al.removeFromTop(40);
           phaseT.setBounds(al.removeFromRight(52).withSizeKeepingCentre(52, 26)); al.removeFromRight(56);
           alignAuto.setBounds(al.removeFromRight(110).withSizeKeepingCentre(110, 34)); al.removeFromRight(12);
@@ -1571,7 +1616,10 @@ private:
     Button ohPrev[2]{Button{u8("‹")}, Button{u8("‹")}}, ohNext[2]{Button{u8("›")}, Button{u8("›")}};
     Slider alignSl;
     Button alignAuto{"AUTO"};
-    Toggle phaseT;
+    Toggle phaseT, xtOn;
+    Button xtLearnB{u8("APRENDER")}, xtClearB{u8("APAGAR")};
+    juce::Rectangle<int> xtRect;
+    int xtLearnT = 0, xtHintT = 0; unsigned lastXtHits = 0;
     unsigned lastAlignDone = 0;
     juce::ComboBox midiIn, midiOut, midiCh;
     Toggle midiOn;
