@@ -54,7 +54,12 @@ jobs:
           APP="build/NexusDrumTrigger_artefacts/Release/Nexus MDK1.app"
           codesign --force --deep --sign - "$APP"
           mkdir -p dmg && cp -R "$APP" dmg/ && ln -s /Applications dmg/Aplicativos
-          hdiutil create -volname "Nexus MDK1" -srcfolder dmg -ov -format UDZO NexusMDK1-macOS.dmg
+          # o hdiutil às vezes falha com "Resource busy" nas máquinas do GitHub: tenta de novo
+          for i in 1 2 3 4 5; do
+            hdiutil create -volname "Nexus MDK1" -srcfolder dmg -ov -format UDZO NexusMDK1-macOS.dmg && break
+            echo "hdiutil falhou (tentativa $i), esperando..."; sleep 15
+          done
+          test -f NexusMDK1-macOS.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: mac
